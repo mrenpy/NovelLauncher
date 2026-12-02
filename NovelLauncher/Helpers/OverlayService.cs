@@ -132,9 +132,10 @@ public static class OverlayService
     }
 
     /// <summary>
-    /// CHEAT: выполняет Python-код в интерпретаторе игры (Ren'Py embeds
-    /// CPython — DLL берёт GIL и вызывает PyRun_SimpleString). Ответ
-    /// "OK" / "ERR:n" / null (нет оверлея либо pipe мёртв).
+    /// CHEAT: выполняет Python-код в главном потоке Ren'Py (DLL ставит код
+    /// в очередь, его забирает насос в config.periodic_callbacks; ждёт до 3 с).
+    /// Ответ "OK" / "ERR:n" (n — PYRC_* из overlay.cpp) / null (нет оверлея
+    /// либо pipe мёртв).
     /// </summary>
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public static string? Cheat(int pid, string pythonCode)

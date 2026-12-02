@@ -4,16 +4,20 @@
 //  - "SHOW"  — запечённый PNG-тост в правом нижнем углу кадра ~2.6 сек;
 //  - "SHOT <path>" — сохраняет backbuffer в момент свопа в PNG
 //    (ровно тот кадр, что на экране; работает и в эксклюзивном fullscreen);
-//  - "CHEAT <code>" — выполняет Python в embedded-интерпретаторе (Ren'Py);
-//  - Shift+Tab — оверлей-меню (разблокировка галереи Ren'Py).
+//  - "CHEAT <code>" — выполняет Python в главном потоке Ren'Py (через очередь
+//    и насос в config.periodic_callbacks), отвечает "OK" / "ERR:<код>";
+//  - "STATUS" — "OK menu=<0|1> renpy=<-1|0|1> input=<0|1>" (диагностика);
+//  - Shift+Tab — оверлей-меню (разблокировка галереи), только в Ren'Py;
+//    ввод перехватывается своей оконной процедурой и до игры не доходит.
 //
 // Для event-driven движков (Ren'Py/SDL — кадр только по событию) после
-// команд дёргаем окно через InvalidateRect+UpdateWindow, чтобы игра
-// отрендерила свежий кадр, в который попадёт тост/меню.
+// команд и изменений меню дёргаем окно через InvalidateRect+UpdateWindow,
+// чтобы игра отрендерила свежий кадр, в который попадёт тост/меню.
 //
 // Билдится отдельно под x64 и x86 (битность должна совпадать с игрой).
 
 #include <windows.h>
+#include <windowsx.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <shlwapi.h>
@@ -528,7 +532,6 @@ typedef BOOL (WINAPI* PFN_wglSwapBuffers)(HDC);
 static PFN_wglSwapBuffers OrigWglSwap = nullptr;
 static GLuint g_glTex = 0;
 static GLuint g_glMenuTex = 0;
-static GLuint g_glCurTex = 0;
 
 static void CaptureGL(HDC hdc)
 {
@@ -751,6 +754,15 @@ static void DrawSpriteGL(GLuint tex, int tw, int th, float x, float y,
 }
 
 // ------------------------- оверлей-меню -------------------------
+//
+// Меню есть только в Ren'Py-играх: в остальных Shift+Tab уходит игре нетронутым.
+// Ввод перехватывается своей оконной процедурой поверх процедуры игры (GameWndProc):
+//  - Shift+Tab открывает и закрывает меню и до игры не доходит (в Ren'Py Tab —
+//    переключатель пропуска, а Shift при этом не учитывается);
+//  - пока меню открыто, клавиши, клики и колесо в игру не попадают; отпускание
+//    кнопки или клавиши, нажатие которой мы проглотили, тоже глотаем — иначе
+//    Ren'Py увидел бы mouseup и пролистнул реплику.
+// Если подменить процедуру не удалось — запасной путь: опрос GetAsyncKeyState.
 
 #define MENU_W 460
 #define MENU_H 250
@@ -760,19 +772,21 @@ static void DrawSpriteGL(GLuint tex, int tw, int th, float x, float y,
 static volatile LONG g_menuOpen = 0;
 static volatile LONG g_menuHover = -1;          // подсветка пункта
 static volatile LONG g_menuVer = 0;             // версия битмапа меню
-static LONG   g_menuRenderedVer = -1;
+static volatile LONG g_menuDirty = 0;           // меню надо перерисовать и показать
+static volatile LONG g_menuStatusErr = 0;       // статус — ошибка (красным)
+static volatile LONG g_pendingItem = -1;        // пункт, по которому кликнули в окне игры
 static uint8_t* g_menuPixels = nullptr;         // BGRA premult, MENU_W×MENU_H
 static WCHAR  g_menuStatus[160] = L"";
-static POINT  g_menuMouse = { 0, 0 };           // курсор в координатах меню
 static int    g_lastD3dVer = -1, g_lastGlVer = -1;
 
 static ID3D11Texture2D* g_menuTex = nullptr;
 static ID3D11ShaderResourceView* g_menuSrv = nullptr;
-static ID3D11Texture2D* g_curTex = nullptr;
-static ID3D11ShaderResourceView* g_curSrv = nullptr;
 
-static uint8_t g_curPixels[16 * 16 * 4];
-static bool g_curBuilt = false;
+static volatile LONG g_isRenPy = -1;            // -1 ещё не знаем, 0 нет, 1 да
+static HWND   g_subHwnd = NULL;                 // окно, где стоит наша оконная процедура
+static const WCHAR* NL_ORIG_PROC = L"NL.OVL.OrigWndProc";
+static volatile LONG g_swallowMk = 0;           // MK_* кнопок, чьё нажатие проглочено
+static volatile BYTE g_swallowKey[256];         // клавиши, чьё нажатие проглочено
 
 /// Прямоугольник пункта меню (локальные координаты).
 static void MenuItemRect(int item, RECT* r)
@@ -793,34 +807,6 @@ static int MenuHit(int x, int y)
     if (x >= r.left && x < r.right && y >= r.top && y < r.bottom)
         return MENU_ITEM_CLOSE;
     return -1;
-}
-
-static void BuildCursorPixels()
-{
-    // Простая белая стрелка 16×16 с чёрной окантовкой.
-    memset(g_curPixels, 0, sizeof g_curPixels);
-    for (int y = 0; y < 16; y++)
-        for (int x = 0; x < 16; x++)
-        {
-            bool body = (x <= y / 2 + 2) || (x <= 5 && y >= 9 && x + 3 >= y - 9);
-            bool edge = !body &&
-                        (x <= y / 2 + 3) || (!body && x <= 6 && x + 3 >= y - 10 && y >= 9);
-            if (body)
-            {
-                g_curPixels[(y * 16 + x) * 4 + 0] = 255;
-                g_curPixels[(y * 16 + x) * 4 + 1] = 255;
-                g_curPixels[(y * 16 + x) * 4 + 2] = 255;
-                g_curPixels[(y * 16 + x) * 4 + 3] = 255;
-            }
-            else if (x <= y / 2 + 3 && y < 14)
-            {
-                g_curPixels[(y * 16 + x) * 4 + 0] = 0;
-                g_curPixels[(y * 16 + x) * 4 + 1] = 0;
-                g_curPixels[(y * 16 + x) * 4 + 2] = 0;
-                g_curPixels[(y * 16 + x) * 4 + 3] = 200;
-            }
-        }
-    g_curBuilt = true;
 }
 
 /// Пересобирает пиксели меню через GDI+ (тёмная панель + пункты + статус).
@@ -853,13 +839,15 @@ static void RenderMenuPixels()
     Gdiplus::SolidBrush txtHi(Gdiplus::Color(255, 235, 240, 250));
     Gdiplus::SolidBrush txtDim(Gdiplus::Color(200, 160, 170, 185));
     Gdiplus::SolidBrush txtOk(Gdiplus::Color(255, 120, 220, 140));
+    Gdiplus::SolidBrush txtErr(Gdiplus::Color(255, 255, 138, 128));
 
     g.DrawString(L"NovelLauncher", -1, &fTitle,
                  Gdiplus::PointF(18, 14), &txtHi);
     Gdiplus::Pen sep(Gdiplus::Color(60, 255, 255, 255), 1.f);
     g.DrawLine(&sep, 16.f, 42.f, (float)MENU_W - 16, 42.f);
 
-    const WCHAR* items[2] = { L"Разблокировать галерею (Ren'Py)", L"Закрыть" };
+    // Меню показывается только в Ren'Py, поэтому приписка «(Ren'Py)» не нужна.
+    const WCHAR* items[2] = { L"Разблокировать галерею", L"Закрыть" };
     for (int i = 0; i < 2; i++)
     {
         RECT r;
@@ -878,7 +866,7 @@ static void RenderMenuPixels()
 
     if (g_menuStatus[0])
         g.DrawString(g_menuStatus, -1, &fItem,
-                     Gdiplus::PointF(18, 160), &txtOk);
+                     Gdiplus::PointF(18, 160), g_menuStatusErr ? &txtErr : &txtOk);
 
     g.DrawString(L"Shift+Tab / Esc — закрыть меню", -1, &fHint,
                  Gdiplus::PointF(18, (Gdiplus::REAL)MENU_H - 28), &txtDim);
@@ -909,14 +897,50 @@ static void MenuOrigin(int* ox, int* oy)
     else { *ox = 40; *oy = 40; }
 }
 
-// ------------------------- embedded Python (Ren'Py cheat) -----------------
-// Ren'Py — embedded Python (py2.7 у RenPy7 / py3.9+ у RenPy8) внутри процесса
-// игры. Раз загруженный python-модуль экспортирует C-API — выполняем код
-// прямо в живом интерпретаторе: доступ к renpy.game.persistent и всему
-// внутреннему состоянию, чего нельзя добиться .rpy-файлом снаружи.
+static void OpenMenu()
+{
+    g_menuStatus[0] = 0;
+    InterlockedExchange(&g_menuStatusErr, 0);
+    InterlockedExchange(&g_menuHover, -1);
+    InterlockedExchange(&g_menuOpen, 1);
+    InterlockedExchange(&g_menuDirty, 1);
+}
+
+static void CloseMenu()
+{
+    InterlockedExchange(&g_menuOpen, 0);
+    InterlockedExchange(&g_menuDirty, 1);
+}
+
+static void SetMenuStatus(const WCHAR* text, bool error)
+{
+    lstrcpynW(g_menuStatus, text, 160);
+    InterlockedExchange(&g_menuStatusErr, error ? 1 : 0);
+    InterlockedExchange(&g_menuDirty, 1);
+}
+
+// ------------------------- embedded Python (Ren'Py) -----------------------
+// Ren'Py — embedded Python (py2.7 у RenPy 7 / py3 у RenPy 8) внутри процесса
+// игры. Его C-API доступен из загруженного python*.dll.
+//
+// Ren'Py не потокобезопасен, поэтому игровое состояние меняем только из его
+// главного потока: при первой команде ставим «насос» в config.periodic_callbacks
+// (Ren'Py вызывает их раз в 50 мс, пока ждёт ввода), а сам код кладём в очередь.
+// Из своих потоков напрямую выполняем только безопасные мелочи (WakeGame,
+// проверка sys.modules).
+
+#define PYRC_NO_PYTHON  (-1)   // в процессе нет python*.dll
+#define PYRC_NO_SYMBOLS (-2)   // нет нужных функций C-API
+#define PYRC_NOT_READY  (-3)   // интерпретатор ещё не инициализирован
+#define PYRC_NOT_RENPY  (-4)   // это не Ren'Py (или он ещё грузится)
+#define PYRC_TIMEOUT    (-5)   // игра не выполнила команду вовремя
+#define PYRC_EXCEPTION  (-6)   // исключение в коде (трассировка в %TEMP%\nl_overlay.log)
+
+static HMODULE g_py = NULL;    // python*.dll — грузится вместе с игрой и не выгружается
 
 static HMODULE FindPython()
 {
+    if (g_py) return g_py;
     // Имя модуля у разных сборок разное: python39.dll, libpython3.12.dll
     // (RenPy 8.5), python27.dll (RenPy 7). Ищем по подстроке "python".
     HMODULE mods[512]; DWORD need = 0;
@@ -936,39 +960,150 @@ static HMODULE FindPython()
         low[j] = 0;
         if (wcsstr(low, L"python") && wcsstr(low, L".dll")
             && !wcsstr(low, L"librenpython"))   // librenpython — не интерпретатор
-            return mods[i];
+        {
+            g_py = mods[i];
+            return g_py;
+        }
     }
     return NULL;
 }
 
-/// Выполняет Python-код в интерпретаторе игры. 0 — ок, -1 — нет python,
-/// -2 — нет нужных символов, иначе код PyRun_SimpleString.
+/// Выполняет Python-код прямо в текущем потоке (под GIL). 0 — ок, иначе PYRC_*.
+/// Только для потокобезопасных мелочей: состояние игры меняет RunInGame.
 static int RunPython(const char* code)
 {
     HMODULE py = FindPython();
-    if (!py) return -1;
+    if (!py) return PYRC_NO_PYTHON;
 
+    typedef int   (*PFN_IsInit)();
     typedef int   (*PFN_Ensure)();
     typedef void  (*PFN_Release)(int);
     typedef int   (*PFN_RunStr)(const char*);
 
+    PFN_IsInit  isInit  = (PFN_IsInit) GetProcAddress(py, "Py_IsInitialized");
     PFN_Ensure  ensure  = (PFN_Ensure) GetProcAddress(py, "PyGILState_Ensure");
     PFN_Release release = (PFN_Release)GetProcAddress(py, "PyGILState_Release");
     PFN_RunStr  run     = (PFN_RunStr) GetProcAddress(py, "PyRun_SimpleString");
-    if (!ensure || !release || !run) return -2;
+    if (!isInit || !ensure || !release || !run) return PYRC_NO_SYMBOLS;
+    // GIL до инициализации интерпретатора брать нельзя — процесс упадёт.
+    if (!isInit()) return PYRC_NOT_READY;
 
     int state = ensure();
     int rc = run(code);
     release(state);
-    return rc;
+    return rc == 0 ? 0 : PYRC_EXCEPTION;
+}
+
+// Агент в игре: модуль _nl с очередью команд и насосом в periodic_callbacks.
+// Повторный запуск безопасен: насос ставится один раз (после перезагрузки
+// скрипта Ren'Py пересоздаёт config — тогда поставится снова).
+// Совместим с py2.7 (Ren'Py 7) и py3 (Ren'Py 8).
+static const char* PY_BOOT = R"PY(
+def _nl_boot():
+    import sys
+    m = sys.modules.get('_nl')
+    if m is None:
+        import types
+        m = types.ModuleType('_nl')
+        m.q = []
+        def pump(m=m):
+            while m.q:
+                code, done, res = m.q.pop(0)
+                rc = -6
+                try:
+                    import renpy
+                    ns = {'__name__': '_nl_cmd', 'renpy': renpy,
+                          'rx': renpy.exports, 'store': renpy.store}
+                    eval(compile(code, '<nl>', 'exec'), ns)
+                    rc = int(ns.get('nl_result', 0))
+                except Exception:
+                    try:
+                        import os, traceback
+                        f = open(os.path.join(os.environ.get('TEMP', '.'), 'nl_overlay.log'), 'a')
+                        traceback.print_exc(file=f)
+                        f.close()
+                    except Exception:
+                        pass
+                try:
+                    import ctypes
+                    ctypes.c_long.from_address(res).value = rc
+                    ctypes.c_long.from_address(done).value = 1
+                except Exception:
+                    pass
+        m.pump = pump
+        sys.modules['_nl'] = m
+    import renpy
+    cfg = renpy.config
+    cbs = getattr(cfg, 'periodic_callbacks', None)
+    if isinstance(cbs, list):
+        if m.pump not in cbs:
+            cbs.append(m.pump)
+    else:
+        old = getattr(cfg, 'periodic_callback', None)
+        if not getattr(old, '_nl', False):
+            def chain(old=old, p=m.pump):
+                p()
+                if old is not None:
+                    old()
+            chain._nl = True
+            cfg.periodic_callback = chain
+_nl_boot()
+del _nl_boot
+)PY";
+
+// Слоты результатов: насос пишет в них через ctypes, когда команда выполнена.
+struct PySlot { volatile LONG done; volatile LONG result; };
+static PySlot g_pySlots[32];
+static volatile LONG g_pySeq = 0;
+
+/// Выполняет код в главном потоке Ren'Py и ждёт результата до timeoutMs.
+/// Возвращает nl_result из кода (>= 0) или PYRC_*.
+static int RunInGame(const char* code, DWORD timeoutMs)
+{
+    int rc = RunPython(PY_BOOT);
+    if (rc != 0) return rc == PYRC_EXCEPTION ? PYRC_NOT_RENPY : rc;
+
+    PySlot* s = &g_pySlots[(InterlockedIncrement(&g_pySeq) - 1) & 31];
+    InterlockedExchange(&s->done, 0);
+    InterlockedExchange(&s->result, 0);
+
+    // Код передаём в hex: никаких проблем с кавычками и кодировкой.
+    size_t len = strlen(code);
+    size_t cap = len * 2 + 256;
+    char* stmt = (char*)HeapAlloc(GetProcessHeap(), 0, cap);
+    if (!stmt) return PYRC_EXCEPTION;
+    int pos = _snprintf_s(stmt, cap, _TRUNCATE,
+        "import sys, binascii\nsys.modules['_nl'].q.append((binascii.unhexlify('");
+    static const char hexd[] = "0123456789abcdef";
+    for (size_t i = 0; i < len; i++)
+    {
+        unsigned char c = (unsigned char)code[i];
+        stmt[pos++] = hexd[c >> 4];
+        stmt[pos++] = hexd[c & 15];
+    }
+    _snprintf_s(stmt + pos, cap - pos, _TRUNCATE, "'), %llu, %llu))\n",
+                (unsigned long long)(uintptr_t)&s->done,
+                (unsigned long long)(uintptr_t)&s->result);
+    rc = RunPython(stmt);
+    HeapFree(GetProcessHeap(), 0, stmt);
+    if (rc != 0) return PYRC_NOT_RENPY;
+
+    ULONGLONG t0 = GetTickCount64();
+    while (!s->done)
+    {
+        if (GetTickCount64() - t0 > timeoutMs) return PYRC_TIMEOUT;
+        Sleep(15);
+    }
+    return (int)s->result;
 }
 
 // Разбудить event-driven игру: Win32-kick + Python REDRAW (Ren'Py).
 // Ren'Py игнорирует WM_PAINT сам по себе — спим пока не придёт событие.
+// pygame.event.post (SDL_PushEvent) потокобезопасен — можно из своего потока.
 static void WakeGame()
 {
     KickWindow();
-    if (FindPython())
+    if (g_isRenPy == 1)
     {
         const char* wake =
             "import renpy,pygame\n"
@@ -978,7 +1113,20 @@ static void WakeGame()
     }
 }
 
-/// Читает unlock_gallery.py из папки DLL и выполняет в игре.
+/// Ren'Py ли в процессе. Меню и перехват ввода включаются только для него.
+static void DetectRenPy(int attempt)
+{
+    if (!FindPython())
+    {
+        if (attempt >= 30) InterlockedExchange(&g_isRenPy, 0);   // не Python-игра
+        return;
+    }
+    int rc = RunPython("import sys\nif 'renpy.config' not in sys.modules: raise ImportError('nl')\n");
+    if (rc == 0) InterlockedExchange(&g_isRenPy, 1);
+    else if (rc != PYRC_NOT_READY && attempt >= 60) InterlockedExchange(&g_isRenPy, 0);
+}
+
+/// Читает unlock_gallery.py из папки DLL и выполняет в главном потоке игры.
 static void MenuUnlockGallery()
 {
     WCHAR path[MAX_PATH];
@@ -989,25 +1137,35 @@ static void MenuUnlockGallery()
                            OPEN_EXISTING, 0, NULL);
     if (f == INVALID_HANDLE_VALUE)
     {
-        lstrcpyW(g_menuStatus, L"Нет unlock_gallery.py рядом с overlay");
+        SetMenuStatus(L"Нет unlock_gallery.py рядом с overlay", true);
         return;
     }
     DWORD sz = GetFileSize(f, NULL);
     char* code = (char*)HeapAlloc(GetProcessHeap(), 0, sz + 1);
+    if (!code) { CloseHandle(f); return; }
     DWORD rd = 0;
     ReadFile(f, code, sz, &rd, NULL);
     CloseHandle(f);
     code[rd] = 0;
-    // UTF-8 BOM срезаем — PyRun_* хочет чистый текст
+    // UTF-8 BOM срезаем — компилятору Python нужен чистый текст
     char* p = code;
     if (rd >= 3 && (uint8_t)code[0] == 0xEF) p += 3;
 
-    int rc = RunPython(p);
+    int rc = RunInGame(p, 5000);
     HeapFree(GetProcessHeap(), 0, code);
 
-    if (rc == 0)  lstrcpyW(g_menuStatus, L"Готово — галерея разблокирована");
-    else if (rc == -1) lstrcpyW(g_menuStatus, L"Игра не Ren'Py (python не найден)");
-    else          wsprintfW(g_menuStatus, L"Ошибка python: %d", rc);
+    WCHAR msg[160];
+    if (rc > 0)
+    {
+        wsprintfW(msg, L"Готово, изменений: %d", rc);
+        SetMenuStatus(msg, false);
+    }
+    else if (rc == 0)            SetMenuStatus(L"Всё уже открыто", false);
+    else if (rc == PYRC_TIMEOUT) SetMenuStatus(L"Игра не ответила — попробуйте ещё раз", true);
+    else if (rc == PYRC_EXCEPTION)
+        SetMenuStatus(L"Ошибка скрипта (см. %TEMP%\\nl_overlay.log)", true);
+    else if (rc == PYRC_NOT_READY) SetMenuStatus(L"Игра ещё загружается", true);
+    else                         SetMenuStatus(L"Не удалось подключиться к Ren'Py", true);
 }
 
 /// Игра сейчас на переднем плане? GetAsyncKeyState видит нажатия во всей системе,
@@ -1021,100 +1179,228 @@ static bool GameIsForeground()
     return pid == GetCurrentProcessId();
 }
 
-/// Поток ввода меню: Shift+Tab — открыть/закрыть, Esc — закрыть, ЛКМ — клик.
-/// Реагирует только когда игра на переднем плане; ушли из игры — меню закрывается.
-/// Пока меню открыто — пинаем окно игры, чтобы event-driven рендереры
-/// (Ren'Py/SDL) продолжали выдавать кадры, в которые рисуется меню.
+// ------------------------- перехват ввода игры -------------------------
+
+/// Клик по меню в клиентских координатах окна игры (из оконной процедуры).
+/// «Закрыть» — сразу; остальные пункты выполняет поток меню.
+static void MenuClickAt(int cx, int cy)
+{
+    int ox, oy;
+    MenuOrigin(&ox, &oy);
+    int hit = MenuHit(cx - ox, cy - oy);
+    if (hit == MENU_ITEM_CLOSE) CloseMenu();
+    else if (hit >= 0) InterlockedExchange(&g_pendingItem, hit);
+}
+
+static LONG MouseFlag(UINT msg, WPARAM wp)
+{
+    switch (msg)
+    {
+    case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK: return MK_LBUTTON;
+    case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK: return MK_RBUTTON;
+    case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_MBUTTONDBLCLK: return MK_MBUTTON;
+    case WM_XBUTTONDOWN: case WM_XBUTTONUP: case WM_XBUTTONDBLCLK:
+        return GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? MK_XBUTTON1 : MK_XBUTTON2;
+    }
+    return 0;
+}
+
+/// true — сообщение проглотить. Для сообщений мыши может убрать из wParam флаги
+/// кнопок, чьё нажатие проглочено: SDL сверяет их и иначе «дожал» бы кнопку.
+static bool FilterInput(UINT msg, WPARAM* wp, LPARAM lp)
+{
+    if (g_isRenPy != 1) return false;
+    bool open = g_menuOpen != 0;
+    bool repeat = (lp & (1 << 30)) != 0;
+
+    switch (msg)
+    {
+    case WM_KEYDOWN:
+    {
+        UINT vk = (UINT)(*wp & 0xFF);
+        if (vk == VK_TAB && (GetKeyState(VK_SHIFT) & 0x8000))
+        {
+            if (!repeat) { if (open) CloseMenu(); else OpenMenu(); }
+            g_swallowKey[vk] = 1;
+            return true;
+        }
+        if (!open) return false;
+        if (vk == VK_ESCAPE && !repeat) CloseMenu();
+        g_swallowKey[vk] = 1;
+        return true;
+    }
+    case WM_KEYUP:
+    {
+        // Отпускание глотаем, только если глотали нажатие: иначе, например,
+        // Shift, нажатый до открытия меню, «залип» бы в игре.
+        UINT vk = (UINT)(*wp & 0xFF);
+        if (g_swallowKey[vk]) { g_swallowKey[vk] = 0; return true; }
+        return false;
+    }
+    case WM_CHAR: case WM_DEADCHAR:
+        return open || (*wp == L'\t' && g_swallowKey[VK_TAB]);
+
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK:
+    case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK:
+    case WM_XBUTTONDOWN: case WM_XBUTTONDBLCLK:
+        if (open)
+        {
+            LONG mk = MouseFlag(msg, *wp);
+            InterlockedOr(&g_swallowMk, mk);
+            if (mk == MK_LBUTTON)
+                MenuClickAt(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            return true;
+        }
+        *wp &= ~(WPARAM)g_swallowMk;
+        return false;
+
+    case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP: case WM_XBUTTONUP:
+    {
+        LONG mk = MouseFlag(msg, *wp);
+        if (g_swallowMk & mk) { InterlockedAnd(&g_swallowMk, ~mk); return true; }
+        *wp &= ~(WPARAM)g_swallowMk;
+        return false;
+    }
+    case WM_MOUSEMOVE:
+        *wp &= ~(WPARAM)g_swallowMk;
+        return false;
+
+    case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL:
+        return open;     // колесо в Ren'Py — откат
+    }
+    return false;
+}
+
+static LRESULT CALLBACK GameWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    WNDPROC orig = (WNDPROC)GetPropW(h, NL_ORIG_PROC);
+    if (msg == WM_NCDESTROY)
+    {
+        // Окно уничтожается — возвращаем процедуру игры, новое окно подхватим заново.
+        if (orig) SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)orig);
+        RemovePropW(h, NL_ORIG_PROC);
+        if (g_subHwnd == h) g_subHwnd = NULL;
+    }
+    else if (FilterInput(msg, &wp, lp))
+        return 0;
+    return orig ? CallWindowProcW(orig, h, msg, wp, lp) : DefWindowProcW(h, msg, wp, lp);
+}
+
+/// Ставит GameWndProc поверх оконной процедуры игры (один раз на окно).
+static void EnsureSubclass()
+{
+    HWND w = GameHwnd();
+    if (!w || w == g_subHwnd || !IsWindow(w)) return;
+    if (GetPropW(w, NL_ORIG_PROC)) { g_subHwnd = w; return; }   // уже наша
+
+    LONG_PTR cur = GetWindowLongPtrW(w, GWLP_WNDPROC);
+    if (!cur) return;
+    // Свойство — до подмены: первое же сообщение должно найти процедуру игры.
+    SetPropW(w, NL_ORIG_PROC, (HANDLE)cur);
+    LONG_PTR prev = SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)GameWndProc);
+    if (!prev) { RemovePropW(w, NL_ORIG_PROC); return; }
+    if (prev != cur) SetPropW(w, NL_ORIG_PROC, (HANDLE)prev);
+    g_subHwnd = w;
+}
+
+/// Поток меню: определяет Ren'Py, ставит перехват ввода, обрабатывает клики
+/// по пунктам и показывает изменения меню. Игру будит только когда меню
+/// меняется (открылось, закрылось, сменилась подсветка или статус) —
+/// не 60 раз в секунду, как раньше.
 static DWORD WINAPI MenuThread(LPVOID)
 {
     bool wasCombo = false, wasEsc = false, wasBtn = false;
+    LONG shownOpen = 0;
+    LONG64 toastWoken = 0;
+    int detectAttempt = 0;
+    ULONGLONG lastDetect = 0;
+
     for (;;)
     {
-        bool active = GameIsForeground();
-        if (!active)
+        ULONGLONG now = GetTickCount64();
+        if (g_isRenPy < 0 && now - lastDetect >= 1000)
         {
-            // Игра в фоне: меню закрываем (иначе она перерисовывалась бы 60 раз в секунду
-            // впустую) и ввод не читаем. Запоминаем нажатое, чтобы не сработать
-            // «задним числом» при возврате в игру с зажатыми клавишами.
-            // Будим игру один раз: событийные движки (Ren'Py) сами не перерисуются,
-            // и последний кадр с нарисованным меню остался бы на экране.
-            if (InterlockedExchange(&g_menuOpen, 0)) WakeGame();
+            lastDetect = now;
+            DetectRenPy(++detectAttempt);
+        }
+        if (g_isRenPy == 1) EnsureSubclass();
+
+        // Тост истёк — будим игру один раз, иначе он остался бы в последнем кадре.
+        LONG64 st = g_showTick;
+        if (st && st != toastWoken && now - (ULONGLONG)st >= TOAST_SHOW_MS + 50)
+        {
+            toastWoken = st;
+            WakeGame();
+        }
+
+        if (!GameIsForeground())
+        {
+            // Игра в фоне: меню закрываем и ввод не читаем. Запоминаем нажатое,
+            // чтобы не сработать «задним числом» при возврате в игру.
+            if (g_menuOpen) CloseMenu();
             wasCombo = (GetAsyncKeyState(VK_SHIFT) & 0x8000) && (GetAsyncKeyState(VK_TAB) & 0x8000);
             wasEsc = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
             wasBtn = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-            Sleep(50);
-            continue;
         }
-
-        SHORT sh = GetAsyncKeyState(VK_SHIFT);
-        SHORT tb = GetAsyncKeyState(VK_TAB);
-        bool combo = (sh & 0x8000) && (tb & 0x8000);
-        if (combo && !wasCombo)
+        else if (g_isRenPy == 1 && !g_subHwnd)
         {
-            LONG open = InterlockedExchange(&g_menuOpen, g_menuOpen ? 0 : 1);
-            if (!open)                              // открыли
+            // Запасной путь без перехвата: опрос клавиш (ввод доходит и до игры).
+            bool combo = (GetAsyncKeyState(VK_SHIFT) & 0x8000) && (GetAsyncKeyState(VK_TAB) & 0x8000);
+            if (combo && !wasCombo) { if (g_menuOpen) CloseMenu(); else OpenMenu(); }
+            wasCombo = combo;
+
+            bool esc = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+            if (esc && !wasEsc && g_menuOpen) CloseMenu();
+            wasEsc = esc;
+
+            bool btn = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            if (btn && !wasBtn && g_menuOpen)
             {
-                g_menuStatus[0] = 0;
-                g_menuHover = -1;
+                HWND gw = GameHwnd();
+                POINT p;
+                if (gw && GetCursorPos(&p) && ScreenToClient(gw, &p))
+                    MenuClickAt(p.x, p.y);
             }
+            wasBtn = btn;
         }
-        wasCombo = combo;
 
-        bool esc = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
-        if (esc && !wasEsc && g_menuOpen)
-            InterlockedExchange(&g_menuOpen, 0);
-        wasEsc = esc;
-
-        HWND gw = GameHwnd();
-        if (gw)
+        // Подсветка пункта под курсором.
+        if (g_menuOpen)
         {
+            HWND gw = GameHwnd();
             POINT p;
-            GetCursorPos(&p);
-            ScreenToClient(gw, &p);
-            int ox, oy;
-            MenuOrigin(&ox, &oy);
-            int mx = p.x - ox, my = p.y - oy;
-            g_menuMouse.x = mx; g_menuMouse.y = my;
-            if (g_menuOpen)
+            if (gw && GetCursorPos(&p) && ScreenToClient(gw, &p))
             {
-                LONG hov = MenuHit(mx, my);
+                int ox, oy;
+                MenuOrigin(&ox, &oy);
+                LONG hov = MenuHit(p.x - ox, p.y - oy);
                 if (hov != g_menuHover)
                 {
                     InterlockedExchange(&g_menuHover, hov);
-                    // перерисуем подсветку
-                    RenderMenuPixels();
+                    InterlockedExchange(&g_menuDirty, 1);
                 }
             }
         }
 
-        bool btn = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-        if (btn && !wasBtn && g_menuOpen)
+        LONG item = InterlockedExchange(&g_pendingItem, -1);
+        if (item == MENU_ITEM_UNLOCK && g_menuOpen)
         {
-            int hit = MenuHit(g_menuMouse.x, g_menuMouse.y);
-            if (hit == MENU_ITEM_UNLOCK)
-            {
-                lstrcpyW(g_menuStatus, L"Выполняю...");
-                RenderMenuPixels();
-                MenuUnlockGallery();
-                WakeGame();            // игра перерисует экран с учётом флагов
-                RenderMenuPixels();
-            }
-            else if (hit == MENU_ITEM_CLOSE)
-                InterlockedExchange(&g_menuOpen, 0);
+            SetMenuStatus(L"Выполняю…", false);
+            RenderMenuPixels();
+            WakeGame();
+            MenuUnlockGallery();      // ждёт главный поток игры, до 5 с
         }
-        wasBtn = btn;
 
-        if (g_menuOpen)
+        LONG open = g_menuOpen;
+        if (InterlockedExchange(&g_menuDirty, 0) || open != shownOpen)
         {
-            if (g_menuRenderedVer != g_menuVer)
-            {
-                // кто-то изменил состояние — пересобрать битмап
-                RenderMenuPixels();
-                g_menuRenderedVer = g_menuVer;
-            }
-            WakeGame();     // event-driven игры — меню требует постоянных кадров
+            if (open) RenderMenuPixels();
+            shownOpen = open;
+            WakeGame();               // один свежий кадр — с меню или уже без него
         }
-        Sleep(g_menuOpen ? 16 : 30); // закрытое меню — опрос реже, Shift+Tab всё равно ловится
+
+        Sleep(open ? 16 : 30);
     }
     return 0;
 }
@@ -1162,23 +1448,8 @@ static void DrawOverlayD3D(IDXGISwapChain* swap)
         {
             int ox, oy;
             MenuOrigin(&ox, &oy);           // client≈backbuffer для оконных игр
+            // Свой курсор не рисуем: системный и так виден и двоился с нашим.
             DrawQuadD3D(swap, g_menuSrv, MENU_W, MENU_H, (float)ox, (float)oy);
-
-            if (!g_curBuilt) BuildCursorPixels();
-            if (!g_curTex)
-            {
-                D3D11_TEXTURE2D_DESC td = {};
-                td.Width = 16; td.Height = 16; td.MipLevels = 1;
-                td.ArraySize = 1; td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-                td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_IMMUTABLE;
-                td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-                D3D11_SUBRESOURCE_DATA s = { g_curPixels, 16 * 4, 0 };
-                if (SUCCEEDED(g_dev->CreateTexture2D(&td, &s, &g_curTex)))
-                    g_dev->CreateShaderResourceView(g_curTex, nullptr, &g_curSrv);
-            }
-            if (g_curSrv)
-                DrawQuadD3D(swap, g_curSrv, 16, 16,
-                            (float)(ox + g_menuMouse.x), (float)(oy + g_menuMouse.y));
         }
     }
 }
@@ -1203,6 +1474,10 @@ static HRESULT WINAPI HookPresent(IDXGISwapChain* swap, UINT sync, UINT flags)
 static HRESULT WINAPI HookResize(IDXGISwapChain* swap, UINT count, UINT w, UINT h,
                                  DXGI_FORMAT fmt, UINT flags)
 {
+    // ResizeBuffers требует, чтобы на задние буферы не было ссылок, а наш RTV —
+    // такая ссылка: без этого игра получала DXGI_ERROR_INVALID_CALL и не могла
+    // поменять размер окна. Новый RTV создастся на следующем Present.
+    if (g_rtv) { g_rtv->Release(); g_rtv = nullptr; }
     InterlockedExchange(&g_reinitD3d, 1);
     return OrigResize(swap, count, w, h, fmt, flags);
 }
@@ -1266,22 +1541,6 @@ static void DrawOverlayGL()
             int ox, oy;
             MenuOrigin(&ox, &oy);
             DrawSpriteGL(g_glMenuTex, MENU_W, MENU_H, (float)ox, (float)oy, vw, vh);
-
-            if (!g_curBuilt) BuildCursorPixels();
-            if (!g_glCurTex)
-            {
-                glGenTextures(1, &g_glCurTex);
-                glBindTexture(GL_TEXTURE_2D, g_glCurTex);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-                GLResetUnpack();
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 16, 16, 0,
-                             GL_BGRA, GL_UNSIGNED_BYTE, g_curPixels);
-            }
-            if (g_glCurTex)
-                DrawSpriteGL(g_glCurTex, 16, 16,
-                             (float)(ox + g_menuMouse.x),
-                             (float)(oy + g_menuMouse.y), vw, vh);
         }
     }
 }
@@ -1393,18 +1652,28 @@ static DWORD WINAPI PipeServer(LPVOID)
         char buf[8192]; DWORD n;
         while (ReadFile(pipe, buf, sizeof buf, &n, NULL) && n > 0)
         {
-            if (n >= 4 && memcmp(buf, "SHOW", 4) == 0)
+            if (n >= 6 && memcmp(buf, "STATUS", 6) == 0)
+            {
+                // Диагностика: открыто ли меню, Ren'Py ли игра, перехвачен ли ввод.
+                char reply[96];
+                int rl = wsprintfA(reply, "OK menu=%d renpy=%d input=%d",
+                                   g_menuOpen ? 1 : 0, (int)g_isRenPy, g_subHwnd ? 1 : 0);
+                DWORD wn;
+                WriteFile(pipe, reply, rl, &wn, NULL);
+            }
+            else if (n >= 4 && memcmp(buf, "SHOW", 4) == 0)
             {
                 InterlockedExchange64(&g_showTick, (LONG64)GetTickCount64());
                 WakeGame();            // event-driven игры — разбудить кадр
             }
             else if (n > 6 && memcmp(buf, "CHEAT ", 6) == 0)
             {
+                // Код выполняется в главном потоке игры (см. RunInGame).
                 if (n >= sizeof buf) n = sizeof buf - 1;
                 buf[n] = 0;
-                int rc = RunPython(buf + 6);
+                int rc = RunInGame(buf + 6, 3000);
                 char reply[32];
-                int rl = rc == 0
+                int rl = rc >= 0
                     ? wsprintfA(reply, "OK")
                     : wsprintfA(reply, "ERR:%d", rc);
                 DWORD wn;
@@ -1428,6 +1697,14 @@ static DWORD WINAPI PipeServer(LPVOID)
 
                 const char* reply =
                     (g_shotDone && g_shotOk) ? "OK" : "ERR";
+                DWORD wn;
+                WriteFile(pipe, reply, (DWORD)strlen(reply), &wn, NULL);
+            }
+            else
+            {
+                // Неизвестная команда: отвечаем, иначе клиент ждал бы ответа вечно
+                // и держал единственный экземпляр pipe.
+                const char* reply = "ERR:unknown";
                 DWORD wn;
                 WriteFile(pipe, reply, (DWORD)strlen(reply), &wn, NULL);
             }
