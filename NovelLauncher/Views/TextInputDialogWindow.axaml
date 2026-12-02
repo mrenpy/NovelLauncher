@@ -1,0 +1,36 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:NovelLauncher.ViewModels"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d" d:DesignWidth="480" d:DesignHeight="170"
+        x:Class="NovelLauncher.Views.TextInputDialogWindow"
+        x:DataType="vm:TextInputViewModel"
+        Title="{Binding Title}"
+        Icon="/Assets/logo.ico"
+        Width="480" SizeToContent="Height"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="#FF14171C">
+
+    <StackPanel Margin="24" Spacing="14">
+        <StackPanel Spacing="6">
+            <TextBlock Classes="label" Text="{Binding Label}" />
+            <TextBox Text="{Binding Text}">
+                <TextBox.KeyBindings>
+                    <KeyBinding Gesture="Enter" Command="{Binding ConfirmCommand}" />
+                </TextBox.KeyBindings>
+            </TextBox>
+        </StackPanel>
+
+        <StackPanel Orientation="Horizontal"
+                    HorizontalAlignment="Right"
+                    Spacing="10">
+            <Button Classes="ghost" Content="Отмена"
+                    Padding="14,6" FontSize="13"
+                    Command="{Binding CancelCommand}" />
+            <Button Classes="accent" Content="{Binding ConfirmText}"
+                    Command="{Binding ConfirmCommand}" />
+        </StackPanel>
+    </StackPanel>
+</Window>

@@ -1,0 +1,74 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:NovelLauncher.ViewModels"
+        xmlns:h="using:NovelLauncher.Helpers"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d" d:DesignWidth="500" d:DesignHeight="180"
+        x:Class="NovelLauncher.Views.SettingsWindow"
+        x:DataType="vm:SettingsViewModel"
+        Title="Настройки"
+        Icon="/Assets/logo.ico"
+        Width="500" SizeToContent="Height"
+        CanResize="False"
+        WindowDecorations="None"
+        WindowStartupLocation="CenterOwner"
+        Background="#FF14171C">
+
+    <Design.DataContext>
+        <vm:SettingsViewModel />
+    </Design.DataContext>
+
+    <DockPanel>
+
+        <!-- Шапка: заголовок + крестик; также область драга окна -->
+        <Border DockPanel.Dock="Top"
+                Background="#FF101318"
+                BorderBrush="#14FFFFFF" BorderThickness="0,0,0,1"
+                Padding="18,10"
+                PointerPressed="OnTitleBarPointerPressed">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Classes="ghost"
+                        Padding="8,6"
+                        ToolTip.Tip="Закрыть"
+                        Command="{Binding CancelCommand}">
+                    <PathIcon Data="{x:Static h:IconPack.Close}"
+                              Width="9" Height="9" />
+                </Button>
+                <TextBlock Text="Настройки"
+                           FontSize="14" FontWeight="SemiBold"
+                           Foreground="#F2FFFFFF"
+                           VerticalAlignment="Center" />
+            </DockPanel>
+        </Border>
+
+    <StackPanel Margin="24" Spacing="14">
+
+        <StackPanel Spacing="6">
+            <TextBlock Classes="label" Text="Путь к renpy.exe (RenPy SDK)" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <TextBox Text="{Binding RenPySdkPath}"
+                         IsReadOnly="True"
+                         Foreground="#CCFFFFFF" />
+                <Button Grid.Column="1" Content="Обзор..."
+                        Command="{Binding BrowseRenPyCommand}" />
+            </Grid>
+            <TextBlock Classes="label"
+                       Text="Используется для запуска игр с движком RenPy_SDK"
+                       TextWrapping="Wrap" />
+        </StackPanel>
+
+        <StackPanel Orientation="Horizontal"
+                    HorizontalAlignment="Right"
+                    Spacing="10"
+                    Margin="0,6,0,0">
+            <Button Classes="ghost" Content="Отмена"
+                    Padding="14,6" FontSize="13"
+                    Command="{Binding CancelCommand}" />
+            <Button Classes="accent" Content="Сохранить"
+                    Command="{Binding SaveCommand}" />
+        </StackPanel>
+    </StackPanel>
+
+    </DockPanel>
+</Window>

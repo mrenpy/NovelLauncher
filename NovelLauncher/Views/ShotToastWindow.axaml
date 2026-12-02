@@ -1,0 +1,37 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="NovelLauncher.Views.ShotToastWindow"
+        WindowDecorations="None"
+        Topmost="True"
+        CanResize="False"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        SizeToContent="WidthAndHeight"
+        WindowStartupLocation="Manual"
+        Background="Transparent"
+        IsHitTestVisible="False"
+        Opacity="0">
+
+    <!-- Steam-подобный тост: превью снимка + подпись, угол окна игры -->
+    <Border CornerRadius="8"
+            Background="#E614171C"
+            BorderBrush="#33FFFFFF"
+            BorderThickness="1"
+            Padding="10">
+        <StackPanel Orientation="Horizontal" Spacing="12">
+            <Border Width="88" Height="50"
+                    CornerRadius="4"
+                    ClipToBounds="True"
+                    Background="#22FFFFFF">
+                <Image x:Name="PreviewImage" Stretch="UniformToFill" />
+            </Border>
+            <StackPanel VerticalAlignment="Center" Spacing="3">
+                <TextBlock Text="Скриншот сохранён"
+                           FontSize="13" FontWeight="SemiBold"
+                           Foreground="White" />
+                <TextBlock Text="F12 — сделать ещё один"
+                           FontSize="11" Foreground="#99FFFFFF" />
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</Window>

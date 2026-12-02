@@ -1,0 +1,23 @@
+# Результаты сборки .NET
+bin/
+obj/
+publish/
+*.user
+.vs/
+
+# Сторонний Ren'Py SDK — большой, хранится отдельно
+renpy-sdk/
+renpy-sdk.zip
+
+# Нативный оверлей: из out/ храним только готовые бинарники, без которых
+# лаунчер не собрать без MSVC. Остальное (.obj, тесты, логи) пересобирается build.ps1.
+NovelLauncher/Native/overlay/out/*
+!NovelLauncher/Native/overlay/out/overlay_x64.dll
+!NovelLauncher/Native/overlay/out/overlay_x86.dll
+!NovelLauncher/Native/overlay/out/nl_inject_x64.exe
+!NovelLauncher/Native/overlay/out/nl_inject_x86.exe
+
+# Личные данные лаунчера, если окажутся вне bin/publish
+launcher.db
+Images/
+screenshots/

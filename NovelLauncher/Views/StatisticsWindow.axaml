@@ -1,0 +1,418 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:NovelLauncher.ViewModels"
+        xmlns:conv="using:NovelLauncher.Converters"
+        xmlns:h="using:NovelLauncher.Helpers"
+        xmlns:ac="using:Avalonia.Data.Converters"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d" d:DesignWidth="900" d:DesignHeight="680"
+        x:Class="NovelLauncher.Views.StatisticsWindow"
+        x:DataType="vm:StatisticsViewModel"
+        Title="Статистика"
+        Icon="/Assets/logo.ico"
+        Width="900" Height="680"
+        CanResize="False"
+        WindowDecorations="None"
+        WindowStartupLocation="CenterOwner"
+        Background="#FF14171C">
+
+    <Design.DataContext>
+        <vm:StatisticsViewModel />
+    </Design.DataContext>
+
+    <Window.Resources>
+        <conv:ImagePathConverter x:Key="ImagePath" />
+    </Window.Resources>
+
+    <Window.Styles>
+        <!-- Панель-карточка для трёх распределений -->
+        <Style Selector="Border.card">
+            <Setter Property="Background" Value="#FF1B1F26" />
+            <Setter Property="BorderBrush" Value="#14FFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="14,12" />
+        </Style>
+    </Window.Styles>
+
+    <DockPanel Margin="24">
+
+        <!-- Шапка: заголовок + закрыть; также область драга окна.
+             Background=Transparent обязателен: без него пустое место не хит-тестится -->
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,16"
+                   Background="Transparent"
+                   PointerPressed="OnTitleBarPointerPressed">
+            <Button DockPanel.Dock="Right" Classes="ghost"
+                    Padding="8,6"
+                    ToolTip.Tip="Закрыть"
+                    Click="OnCloseClicked">
+                <PathIcon Data="{x:Static h:IconPack.Close}"
+                          Width="9" Height="9" />
+            </Button>
+            <StackPanel Orientation="Horizontal" Spacing="9"
+                        VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="3"
+                            VerticalAlignment="Center">
+                    <Border Width="4" Height="8"  VerticalAlignment="Bottom"
+                            CornerRadius="1" Background="#99FFFFFF" />
+                    <Border Width="4" Height="13" VerticalAlignment="Bottom"
+                            CornerRadius="1" Background="#99FFFFFF" />
+                    <Border Width="4" Height="18" VerticalAlignment="Bottom"
+                            CornerRadius="1" Background="#5E9E2F" />
+                </StackPanel>
+                <TextBlock Text="СТАТИСТИКА"
+                           FontSize="16" FontWeight="SemiBold"
+                           Foreground="#F2FFFFFF" />
+            </StackPanel>
+        </DockPanel>
+
+        <ScrollViewer>
+            <StackPanel Spacing="18">
+
+                <!-- 1. Hero-карточки -->
+                <ItemsControl ItemsSource="{Binding HeroCards}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid Columns="3" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:HeroCard">
+                            <Border Background="#FF1B1F26"
+                                    BorderBrush="#1FFFFFFF" BorderThickness="1"
+                                    CornerRadius="10"
+                                    Padding="16,12" Margin="0,0,10,0">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <PathIcon Data="{Binding Icon}" Width="24" Height="24"
+                                              Foreground="#99FFFFFF"
+                                              VerticalAlignment="Center" />
+                                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding Label}"
+                                                   FontSize="11" Foreground="#99FFFFFF" />
+                                        <TextBlock Text="{Binding Value}"
+                                                   FontSize="24" FontWeight="SemiBold"
+                                                   Foreground="#F2FFFFFF" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <!-- 2. Игры по времени: топ-10 + кнопка «показать все» -->
+                <StackPanel Spacing="8">
+                    <TextBlock Text="ИГРЫ ПО ВРЕМЕНИ"
+                               FontSize="12" FontWeight="Bold"
+                               Foreground="#99FFFFFF" />
+                    <ItemsControl ItemsSource="{Binding VisibleTopGames}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <UniformGrid Columns="2" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:BarRow">
+                                <Button Background="Transparent" BorderThickness="0"
+                                        Padding="0" Cursor="Hand"
+                                        HorizontalAlignment="Stretch"
+                                        HorizontalContentAlignment="Stretch"
+                                        Click="OnBarRowClick">
+                                <Grid ColumnDefinitions="48,*,Auto"
+                                      Margin="0,0,24,8">
+                                    <Border Width="48" Height="48"
+                                            CornerRadius="6"
+                                            VerticalAlignment="Center"
+                                            ClipToBounds="True"
+                                            Background="#FF22262E">
+                                        <Image Source="{Binding CoverPath, Converter={StaticResource ImagePath}, ConverterParameter=Logo}"
+                                               Stretch="UniformToFill" />
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Spacing="6"
+                                                VerticalAlignment="Center"
+                                                Margin="12,0,16,0">
+                                        <TextBlock Text="{Binding Title}"
+                                                   FontSize="13"
+                                                   Foreground="#E6FFFFFF"
+                                                   TextTrimming="CharacterEllipsis" />
+                                        <Border Width="260" Height="6"
+                                                CornerRadius="3"
+                                                HorizontalAlignment="Left"
+                                                Background="#1FFFFFFF">
+                                            <Border Width="{Binding BarWidth}"
+                                                    CornerRadius="3"
+                                                    Background="{Binding BarColor}" />
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock Grid.Column="2"
+                                               Text="{Binding TimeText}"
+                                               FontSize="13"
+                                               Foreground="#CCFFFFFF"
+                                               VerticalAlignment="Center" />
+                                </Grid>
+                                </Button>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock IsVisible="{Binding !HasTopGames}"
+                               Text="Пока не во что играть — время игр не трекалось."
+                               FontSize="12" Foreground="#66FFFFFF" />
+                    <Button Classes="ghost"
+                            Content="{Binding ShowGamesButtonText}"
+                            IsVisible="{Binding HasHiddenGames}"
+                            HorizontalAlignment="Left"
+                            Padding="14,6" FontSize="12"
+                            Click="OnToggleGamesClick" />
+                </StackPanel>
+
+                <!-- 3-5. Три распределения в одну строку, каждое — своя карточка -->
+                <UniformGrid Columns="3">
+                <Border Classes="card" Margin="0,0,14,0">
+                <StackPanel Spacing="8">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <PathIcon Data="{x:Static h:IconPack.Flag}"
+                                  Width="11" Height="11"
+                                  Foreground="#99FFFFFF"
+                                  VerticalAlignment="Center" />
+                        <TextBlock Text="ПО СТАТУСАМ"
+                                   FontSize="12" FontWeight="Bold"
+                                   Foreground="#99FFFFFF" />
+                    </StackPanel>
+                    <Border Height="14" CornerRadius="7"
+                            ClipToBounds="True"
+                            Background="#1FFFFFFF">
+                        <StackPanel Orientation="Horizontal">
+                            <ItemsControl ItemsSource="{Binding StatusSegments}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Orientation="Horizontal" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:StatusSegment">
+                                        <Border Width="{Binding Width}"
+                                                Background="{Binding Color}" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+                    <ItemsControl ItemsSource="{Binding StatusLegend}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:LegendRow">
+                                <StackPanel Orientation="Horizontal"
+                                            Spacing="6"
+                                            Margin="0,0,18,4"
+                                            VerticalAlignment="Center">
+                                    <Border Width="10" Height="10"
+                                            CornerRadius="2"
+                                            VerticalAlignment="Center"
+                                            Background="{Binding Color}" />
+                                    <TextBlock FontSize="12"
+                                               VerticalAlignment="Center">
+                                        <Run Text="{Binding Label, Mode=OneWay}"
+                                             Foreground="#CCFFFFFF" />
+                                        <Run Text="{Binding Detail, Mode=OneWay}"
+                                             Foreground="#80FFFFFF" />
+                                    </TextBlock>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+                </Border>
+
+                <!-- 4. Полоса по движкам -->
+                <Border Classes="card" Margin="0,0,14,0">
+                <StackPanel Spacing="8">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <PathIcon Data="{x:Static h:IconPack.Cog}"
+                                  Width="11" Height="11"
+                                  Foreground="#99FFFFFF"
+                                  VerticalAlignment="Center" />
+                        <TextBlock Text="ПО ДВИЖКАМ"
+                                   FontSize="12" FontWeight="Bold"
+                                   Foreground="#99FFFFFF" />
+                    </StackPanel>
+                    <Border Height="14" CornerRadius="7"
+                            ClipToBounds="True"
+                            Background="#1FFFFFFF">
+                        <StackPanel Orientation="Horizontal">
+                            <ItemsControl ItemsSource="{Binding EngineSegments}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Orientation="Horizontal" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:StatusSegment">
+                                        <Border Width="{Binding Width}"
+                                                Background="{Binding Color}" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+                    <ItemsControl ItemsSource="{Binding EngineLegend}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:LegendRow">
+                                <StackPanel Orientation="Horizontal"
+                                            Spacing="6"
+                                            Margin="0,0,18,4"
+                                            VerticalAlignment="Center">
+                                    <Border Width="10" Height="10"
+                                            CornerRadius="2"
+                                            VerticalAlignment="Center"
+                                            Background="{Binding Color}" />
+                                    <TextBlock FontSize="12"
+                                               VerticalAlignment="Center">
+                                        <Run Text="{Binding Label, Mode=OneWay}"
+                                             Foreground="#CCFFFFFF" />
+                                        <Run Text="{Binding Detail, Mode=OneWay}"
+                                             Foreground="#80FFFFFF" />
+                                    </TextBlock>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+                </Border>
+
+                <!-- 5. Полоса по статусу разработки -->
+                <Border Classes="card" Margin="0,0,14,0">
+                <StackPanel Spacing="8">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <PathIcon Data="{x:Static h:IconPack.TrendingUp}"
+                                  Width="11" Height="11"
+                                  Foreground="#99FFFFFF"
+                                  VerticalAlignment="Center" />
+                        <TextBlock Text="ПО СТАТУСУ РАЗРАБОТКИ"
+                                   FontSize="12" FontWeight="Bold"
+                                   Foreground="#99FFFFFF" />
+                    </StackPanel>
+                    <Border Height="14" CornerRadius="7"
+                            ClipToBounds="True"
+                            Background="#1FFFFFFF">
+                        <StackPanel Orientation="Horizontal">
+                            <ItemsControl ItemsSource="{Binding DevSegments}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Orientation="Horizontal" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:StatusSegment">
+                                        <Border Width="{Binding Width}"
+                                                Background="{Binding Color}" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+                    <ItemsControl ItemsSource="{Binding DevLegend}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:LegendRow">
+                                <StackPanel Orientation="Horizontal"
+                                            Spacing="6"
+                                            Margin="0,0,18,4"
+                                            VerticalAlignment="Center">
+                                    <Border Width="10" Height="10"
+                                            CornerRadius="2"
+                                            VerticalAlignment="Center"
+                                            Background="{Binding Color}" />
+                                    <TextBlock FontSize="12"
+                                               VerticalAlignment="Center">
+                                        <Run Text="{Binding Label, Mode=OneWay}"
+                                             Foreground="#CCFFFFFF" />
+                                        <Run Text="{Binding Detail, Mode=OneWay}"
+                                             Foreground="#80FFFFFF" />
+                                    </TextBlock>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+                </Border>
+                </UniformGrid>
+
+                <!-- 6. Топ тегов по времени + кнопка «показать все» -->
+                <StackPanel Spacing="8">
+                    <TextBlock Text="ЧТО ТЫ ЛЮБИШЬ — ТЕГИ"
+                               FontSize="12" FontWeight="Bold"
+                               Foreground="#99FFFFFF" />
+                    <ItemsControl ItemsSource="{Binding VisibleTags}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <UniformGrid Columns="2" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:BarRow">
+                                <Button Background="Transparent" BorderThickness="0"
+                                        Padding="0" Cursor="Hand"
+                                        HorizontalAlignment="Stretch"
+                                        HorizontalContentAlignment="Stretch"
+                                        Click="OnBarRowClick">
+                                <Grid ColumnDefinitions="32,*,Auto"
+                                      Margin="0,0,24,8">
+                                    <TextBlock Text="{Binding Rank}"
+                                               FontSize="15" FontWeight="SemiBold"
+                                               Foreground="#80FFFFFF"
+                                               TextAlignment="Center"
+                                               VerticalAlignment="Center" />
+                                    <StackPanel Grid.Column="1" Spacing="5"
+                                                VerticalAlignment="Center"
+                                                Margin="0,0,16,0">
+                                        <TextBlock Text="{Binding Title}"
+                                                   FontSize="12"
+                                                   Foreground="#E6FFFFFF"
+                                                   TextTrimming="CharacterEllipsis" />
+                                        <Border Width="300" Height="6"
+                                                CornerRadius="3"
+                                                HorizontalAlignment="Left"
+                                                Background="#1FFFFFFF">
+                                            <Border Width="{Binding BarWidth}"
+                                                    CornerRadius="3"
+                                                    Background="{Binding BarColor}" />
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock Grid.Column="2"
+                                               Text="{Binding TimeText}"
+                                               FontSize="12"
+                                               Foreground="#CCFFFFFF"
+                                               VerticalAlignment="Center" />
+                                </Grid>
+                                </Button>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock IsVisible="{Binding !HasAllTags}"
+                               Text="Тегов пока нет."
+                               FontSize="12" Foreground="#66FFFFFF" />
+                    <Button Classes="ghost"
+                            Content="{Binding ShowTagsButtonText}"
+                            IsVisible="{Binding HasHiddenTags}"
+                            HorizontalAlignment="Left"
+                            Padding="14,6" FontSize="12"
+                            Click="OnToggleTagsClick" />
+                </StackPanel>
+
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

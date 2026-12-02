@@ -1,0 +1,66 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\logo.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <!-- Релизная сборка: один .exe со всеми DLL и .NET-рантаймом внутри.
+       Портативность сохраняется — БД и Images\ лежат рядом с exe. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+
+  <!-- Нативный оверлей в publish-папку рядом с exe (publish-пайплайн
+       не пропускает .dll/.exe через CopyToPublishDirectory). -->
+  <Target Name="CopyNativeOverlay" AfterTargets="Publish">
+    <ItemGroup>
+      <_NativeOverlay Include="Native\overlay\out\overlay_x64.dll;Native\overlay\out\overlay_x86.dll;Native\overlay\out\nl_inject_x64.exe;Native\overlay\out\nl_inject_x86.exe;Native\overlay\res\toast.png;Native\overlay\res\unlock_gallery.py" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_NativeOverlay)" DestinationFolder="$(PublishDir)overlay" SkipUnchangedFiles="true" />
+  </Target>
+
+  <!-- SkiaSharp кладёт рядом нативные .pdb (100+ МБ) — чистим publish-папку. -->
+  <Target Name="RemovePublishPdbs" AfterTargets="Publish">
+    <ItemGroup>
+      <_PublishPdbs Include="$(PublishDir)*.pdb" />
+    </ItemGroup>
+    <Delete Files="@(_PublishPdbs)" />
+  </Target>
+
+  <ItemGroup>
+    <AvaloniaResource Include="Assets\**" />
+  </ItemGroup>
+
+  <!-- Нативный оверлей: overlay_xNN.dll + инжекторы + спрайт тоста
+       кладутся рядом с exe (портативно). Собираются Native\overlay\build.ps1. -->
+  <ItemGroup>
+    <None Update="Native\overlay\out\overlay_x64.dll" Link="overlay\overlay_x64.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Native\overlay\out\overlay_x86.dll" Link="overlay\overlay_x86.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Native\overlay\out\nl_inject_x64.exe" Link="overlay\nl_inject_x64.exe" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Native\overlay\out\nl_inject_x86.exe" Link="overlay\nl_inject_x86.exe" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Native\overlay\res\toast.png" Link="overlay\toast.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Native\overlay\res\unlock_gallery.py" Link="overlay\unlock_gallery.py" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.1.5" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.1.5" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.5" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.1.5" />
+    <PackageReference Include="AvaloniaUI.DiagnosticsSupport" Version="2.2.3">
+      <IncludeAssets Condition="'$(Configuration)' != 'Debug'">None</IncludeAssets>
+      <PrivateAssets Condition="'$(Configuration)' != 'Debug'">All</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="8.0.33" />
+    <PackageReference Include="Microsoft.Win32.SystemEvents" Version="8.0.0" />
+    <PackageReference Include="System.Drawing.Common" Version="8.0.10" />
+  </ItemGroup>
+</Project>

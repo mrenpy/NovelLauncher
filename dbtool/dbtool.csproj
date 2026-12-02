@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <!-- Запускается из bin\Debug\net8.0 NovelLauncher — там же живут
+         launcher.db, Images\ и все зависимости. -->
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\NovelLauncher\NovelLauncher.csproj" />
+  </ItemGroup>
+</Project>

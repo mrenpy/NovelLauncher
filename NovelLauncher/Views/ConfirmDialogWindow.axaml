@@ -1,0 +1,32 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:NovelLauncher.ViewModels"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d" d:DesignWidth="400" d:DesignHeight="160"
+        x:Class="NovelLauncher.Views.ConfirmDialogWindow"
+        x:DataType="vm:ConfirmDialogViewModel"
+        Title="{Binding Title}"
+        Icon="/Assets/logo.ico"
+        Width="400" SizeToContent="Height"
+        MinWidth="320" MaxWidth="460"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="#FF14171C">
+
+    <StackPanel Margin="24" Spacing="18">
+        <TextBlock Text="{Binding Message}"
+                   FontSize="13" Foreground="#E6FFFFFF"
+                   TextWrapping="Wrap" />
+
+        <StackPanel Orientation="Horizontal"
+                    HorizontalAlignment="Right"
+                    Spacing="10">
+            <Button Classes="ghost" Content="Отмена"
+                    Padding="14,6" FontSize="13"
+                    Command="{Binding CancelCommand}" />
+            <Button Classes="danger" Content="{Binding ConfirmText}"
+                    Command="{Binding ConfirmCommand}" />
+        </StackPanel>
+    </StackPanel>
+</Window>

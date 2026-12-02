@@ -1,0 +1,1155 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Win32;
+using NovelLauncher.Converters;
+using NovelLauncher.Data;
+using NovelLauncher.Helpers;
+using NovelLauncher.Models;
+
+namespace NovelLauncher.ViewModels;
+
+public partial class MainViewModel : ViewModelBase
+{
+    private readonly List<Game> _allGames = new();
+    private readonly HashSet<int> _runningGameIds = new();
+
+    /// <summary>Живые процессы игр по Id — нужны для принудительного завершения при закрытии.</summary>
+    private readonly Dictionary<int, Process> _runningProcesses = new();
+
+    /// <summary>Задачи игровых сессий — завершаются после записи времени в БД.</summary>
+    private readonly Dictionary<int, Task> _runningSessions = new();
+
+    [ObservableProperty]
+    private ObservableCollection<Game> _games = new();
+
+    [ObservableProperty]
+    private Game? _selectedGame;
+
+    [ObservableProperty]
+    private string _searchText = string.Empty;
+
+    /// <summary>true, пока процесс выбранной игры жив.</summary>
+    [ObservableProperty]
+    private bool _isSelectedGameRunning;
+
+    /// <summary>Выбранные игры — привязано к ListBox.SelectedItems.</summary>
+    public ObservableCollection<Game> SelectedGames { get; } = new();
+
+    /// <summary>
+    /// Теги выбранной игры как ObservableCollection — UI реагирует
+    /// на изменения мгновенно (в отличие от Game.Tags — List).
+    /// </summary>
+    public ObservableCollection<Tag> SelectedGameTags { get; } = new();
+
+    /// <summary>Жанры выбранной игры как чипы (Game.Genres — строка через запятую).</summary>
+    public ObservableCollection<string> SelectedGameGenres { get; } = new();
+
+    /// <summary>Плитки блока «Похожие игры» (максимум 6).</summary>
+    public ObservableCollection<Game> SimilarGames { get; } = new();
+
+    /// <summary>Варианты запуска выбранной игры для меню под «ИГРАТЬ» («Основной» + сезоны).</summary>
+    public ObservableCollection<LaunchOption> LaunchOptions { get; } = new();
+
+    /// <summary>Скриншоты выбранной игры — файлы из screenshots/&lt;название&gt;/ (новейшие первыми).</summary>
+    public ObservableCollection<string> ScreenshotPaths { get; } = new();
+
+    /// <summary>Есть ли скриншоты у выбранной игры — видимость блока карусели.</summary>
+    public bool HasScreenshots => ScreenshotPaths.Count > 0;
+
+    /// <summary>Оценка выбранной игры — зеркалит SelectedGame.Rating для реактивных точек.</summary>
+    [ObservableProperty]
+    private UserRating _selectedRating;
+
+    /// <summary>Открыто ли меню выбора варианта под кнопкой «ИГРАТЬ».</summary>
+    [ObservableProperty]
+    private bool _seasonMenuOpen;
+
+    /// <summary>Опции выпадающего списка сортировки.</summary>
+    public SortOption[] SortOptions { get; } =
+    {
+        new("По названию (А–Я)", "А–Я", SortMode.TitleAsc),
+        new("По названию (Я–А)", "Я–А", SortMode.TitleDesc),
+        new("По времени в игре", "Время", SortMode.PlayTimeDesc),
+        new("Сначала новые", "Новые", SortMode.AddedDesc),
+    };
+
+    [ObservableProperty]
+    private SortOption _selectedSort = null!;
+
+    /// <summary>Фильтр по статусу: null = все игры.</summary>
+    [ObservableProperty]
+    private GameStatus? _statusFilter;
+
+    /// <summary>Фильтр по тегу (клик по чипу в «Метках»): null = выключен.</summary>
+    [ObservableProperty]
+    private Tag? _tagFilter;
+
+    /// <summary>Фильтр по разработчику (клик по значению в деталях): null = выключен.</summary>
+    [ObservableProperty]
+    private string? _authorFilter;
+
+    /// <summary>Фильтр по движку: null = выключен.</summary>
+    [ObservableProperty]
+    private EngineType? _engineFilter;
+
+    /// <summary>Фильтр по статусу разработки: null = выключен.</summary>
+    [ObservableProperty]
+    private DevStatus? _devStatusFilter;
+
+    /// <summary>Фильтр по жанру (клик по чипу жанра в деталях): null = выключен.</summary>
+    [ObservableProperty]
+    private string? _genreFilter;
+
+    /// <summary>Список пуст — по фильтру или вообще.</summary>
+    public bool IsEmpty => Games.Count == 0;
+
+    public string EmptyStateText => _allGames.Count == 0
+        ? "Нет игр.\nМеню «Файл» → «Добавить игру»."
+        : "Ничего не найдено.";
+
+    public bool IsSingleSelect => SelectedGames.Count == 1;
+
+    /// <summary>Показывать ли блок «Похожие игры».</summary>
+    public bool ShowSimilarGames => IsSingleSelect && SimilarGames.Count > 0;
+
+    public string PlayButtonText => IsSelectedGameRunning ? "В ИГРЕ..." : "ИГРАТЬ";
+
+    /// <summary>Фабрика диалога добавления/редактирования (ставится из MainWindow).</summary>
+    public Func<AddEditGameViewModel, Task<AddEditGameViewModel?>>? ShowGameEditorAsync { get; set; }
+
+    /// <summary>Показ окна настроек. Выставляется из MainWindow.</summary>
+    public Func<SettingsViewModel, Task>? ShowSettingsAsync { get; set; }
+
+    /// <summary>Показ окна статистики. Выставляется из MainWindow.</summary>
+    public Func<StatisticsViewModel, Task>? ShowStatisticsAsync { get; set; }
+
+    /// <summary>Показ окна подтверждения. Выставляется из MainWindow.</summary>
+    public Func<ConfirmDialogViewModel, Task<bool>>? ShowConfirmAsync { get; set; }
+
+    /// <summary>Показ сообщения об ошибке. Выставляется из MainWindow.</summary>
+    public Action<string>? ShowError { get; set; }
+
+    /// <summary>Немодальное информационное уведомление (скриншот сохранён и т.п.).</summary>
+    public Action<string>? ShowInfo { get; set; }
+
+    /// <summary>Оверлей-тост поверх игры (путь файла, прямоугольник окна игры).</summary>
+    public Action<string, System.Drawing.Rectangle>? ShowScreenshotToast { get; set; }
+
+    public MainViewModel()
+    {
+        SelectedGames.CollectionChanged += (_, _) => OnSelectionChanged();
+
+        ScreenshotService.Init();
+        ScreenshotService.ShotSaved += OnShotSaved;
+
+        LoadData();
+        SelectedSort = SortOptions[0];
+        ApplyFilter(); // внутри выберет первую игру, если выбор пуст
+    }
+
+    partial void OnSearchTextChanged(string value) => ApplyFilter();
+
+    partial void OnSelectedSortChanged(SortOption value) => ApplyFilter();
+
+    partial void OnStatusFilterChanged(GameStatus? value) => ApplyFilter();
+
+    partial void OnTagFilterChanged(Tag? value) => ApplyFilter();
+
+    partial void OnAuthorFilterChanged(string? value) => ApplyFilter();
+
+    partial void OnEngineFilterChanged(EngineType? value) => ApplyFilter();
+
+    partial void OnDevStatusFilterChanged(DevStatus? value) => ApplyFilter();
+
+    partial void OnGenreFilterChanged(string? value) => ApplyFilter();
+
+    /// <summary>Версия выбранной игры для панели деталей (прочерк, если пусто).</summary>
+    public string SelectedGameVersion =>
+        string.IsNullOrWhiteSpace(SelectedGame?.Version) ? "—" : SelectedGame!.Version;
+
+    /// <summary>Размер файлов выбранной игры (прочерк, если не вычислялся).</summary>
+    public string SelectedGameSize =>
+        SelectedGame is { SizeBytes: > 0 } g ? PathHelper.FormatSize(g.SizeBytes) : "—";
+
+    /// <summary>«Да/Нет» — есть ли файлы выбранной игры на диске.</summary>
+    public string SelectedGameInstalledText =>
+        SelectedGame?.IsInstalled == true ? "Да" : "Нет";
+
+    // Прокси статистики: Game — POCO без INPC, поэтому статус/время/дата
+    // биндятся на VM-свойства и обновляются NotifySelectedStats().
+    public GameStatus? SelectedGameStatus => SelectedGame?.Status;
+    public int SelectedGamePlayTimeSeconds => SelectedGame?.PlayTimeSeconds ?? 0;
+    public DateTime? SelectedGameLastPlayed => SelectedGame?.LastPlayed;
+
+    /// <summary>Перечитать прокси статистики выбранной игры в UI.</summary>
+    private void NotifySelectedStats()
+    {
+        OnPropertyChanged(nameof(SelectedGameStatus));
+        OnPropertyChanged(nameof(SelectedGamePlayTimeSeconds));
+        OnPropertyChanged(nameof(SelectedGameLastPlayed));
+    }
+
+    partial void OnSelectedGameChanged(Game? value)
+    {
+        UpdateRunningState();
+        SyncSelectedGameTags();
+        SyncSelectedGameGenres();
+        SyncSimilarGames();
+        SyncLaunchOptions();
+        SelectedRating = value?.Rating ?? UserRating.None;
+        OnPropertyChanged(nameof(SelectedGameVersion));
+        OnPropertyChanged(nameof(SelectedGameSize));
+        OnPropertyChanged(nameof(SelectedGameInstalledText));
+        NotifySelectedStats();
+    }
+
+    private void OnSelectionChanged()
+    {
+        SelectedGame = SelectedGames.FirstOrDefault();
+        OnPropertyChanged(nameof(IsSingleSelect));
+        OnPropertyChanged(nameof(ShowSimilarGames));
+        SyncScreenshots();
+    }
+
+    /// <summary>
+    /// Скриншоты — живой рескан папки игры (никаких записей в БД):
+    /// подхватывает и удалённые, и добавленные извне файлы.
+    /// </summary>
+    public void SyncScreenshots()
+    {
+        ScreenshotPaths.Clear();
+        var game = SelectedGame;
+        if (game is null)
+        {
+            OnPropertyChanged(nameof(HasScreenshots));
+            return;
+        }
+
+        var dir = ScreenshotService.DirFor(game.Title);
+        if (Directory.Exists(dir))
+        {
+            var files = Directory
+                .EnumerateFiles(dir)
+                .Where(f => f.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+                         || f.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)
+                         || f.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase)
+                         || f.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase)
+                         || f.EndsWith(".webp", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(File.GetLastWriteTimeUtc);
+            foreach (var f in files)
+                ScreenshotPaths.Add(f);
+        }
+        OnPropertyChanged(nameof(HasScreenshots));
+    }
+
+    /// <summary>
+    /// Скриншот записан — обновляем ленту и показываем подтверждение.
+    /// Сначала пробуем инъекционный оверлей (рисует внутри кадра игры,
+    /// виден и в эксклюзивном fullscreen); если его нет — обычный
+    /// topmost-тост Avalonia как раньше.
+    /// </summary>
+    private void OnShotSaved(int processId, int gameId, string filePath, System.Drawing.Rectangle gameRect)
+    {
+        var overlayShown = OverlayService.Show(processId);
+        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            if (SelectedGame?.Id == gameId)
+                SyncScreenshots();
+            if (!overlayShown)
+                ShowScreenshotToast?.Invoke(filePath, gameRect);
+        });
+    }
+
+    /// <summary>Открыть скриншот в просмотрщике ОС. Если ассоциации нет —
+    /// вместо краша открываем проводник с выделенным файлом.</summary>
+    [RelayCommand]
+    private void OpenScreenshot(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch
+        {
+            try { Process.Start("explorer.exe", $"/select,\"{path}\""); } catch { }
+        }
+    }
+
+    /// <summary>Удалить скриншот — файл уходит в корзину, без записей в БД.</summary>
+    [RelayCommand]
+    private void DeleteScreenshot(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try
+        {
+            Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(path,
+                Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
+                Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+        }
+        catch
+        {
+            try { File.Delete(path); } catch { }
+        }
+        SyncScreenshots();
+    }
+
+    /// <summary>Пересобирает видимый список тегов выбранной игры.</summary>
+    private void SyncSelectedGameTags()
+    {
+        SelectedGameTags.Clear();
+        if (SelectedGame is null) return;
+
+        foreach (var tag in SelectedGame.Tags.OrderBy(t => t.Name))
+            SelectedGameTags.Add(tag);
+    }
+
+    /// <summary>Пересобирает видимые чипы жанров выбранной игры.</summary>
+    private void SyncSelectedGameGenres()
+    {
+        SelectedGameGenres.Clear();
+        if (SelectedGame is null) return;
+
+        foreach (var genre in SelectedGame.Genres.Split(',',
+                     StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            SelectedGameGenres.Add(genre);
+        }
+    }
+
+    /// <summary>
+    /// Подбор похожих: общие теги ×2 + общие жанры ×1, топ-5 по убыванию оценки.
+    /// Игры без общих тегов и жанров не попадают в список.
+    /// </summary>
+    private void SyncSimilarGames()
+    {
+        SimilarGames.Clear();
+        var game = SelectedGame;
+        if (game is null) return;
+
+        var tagIds = new HashSet<int>(game.Tags.Select(t => t.Id));
+        var genres = new HashSet<string>(ParseNameList(game.Genres),
+            StringComparer.OrdinalIgnoreCase);
+
+        var scored = _allGames
+            // «Плохие» игры не рекомендуем — блок у самой плохой игры при этом остаётся.
+            .Where(g => g.Id != game.Id && g.Rating != UserRating.Bad)
+            .Select(g => new
+            {
+                Game = g,
+                Score = g.Tags.Count(t => tagIds.Contains(t.Id)) * 2
+                      + ParseNameList(g.Genres).Count(genres.Contains)
+            })
+            .Where(x => x.Score > 0)
+            .OrderByDescending(x => x.Score)
+            .ThenBy(x => x.Game.Title, StringComparer.OrdinalIgnoreCase)
+            .Take(6);
+
+        foreach (var x in scored)
+            SimilarGames.Add(x.Game);
+        OnPropertyChanged(nameof(ShowSimilarGames));
+    }
+
+    /// <summary>"a, b , c" -> ["a","b","c"] (пустые отбрасываются).</summary>
+    private static string[] ParseNameList(string? input)
+        => (input ?? string.Empty).Split(',',
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    /// <summary>Клик по плитке «Похожие игры» — выбрать эту игру в списке.</summary>
+    [RelayCommand]
+    private void SelectSimilar(Game? game)
+    {
+        if (game is null) return;
+        SelectedGames.Clear();
+        SelectedGames.Add(game);
+    }
+
+    /// <summary>Клик по чипу тега — фильтровать список по нему; повторный клик снимает.</summary>
+    [RelayCommand]
+    private void FilterByTag(Tag? tag)
+    {
+        if (tag is null) return;
+        TagFilter = TagFilter?.Id == tag.Id ? null : tag;
+    }
+
+    /// <summary>Сброс фильтра по тегу (крестик на индикаторе).</summary>
+    [RelayCommand]
+    private void ClearTagFilter() => TagFilter = null;
+
+    /// <summary>Клик по «Разработчик» в деталях — фильтр по автору; повторный клик снимает.</summary>
+    [RelayCommand]
+    private void FilterByAuthor(string? author)
+    {
+        if (!string.IsNullOrWhiteSpace(author))
+            AuthorFilter = AuthorFilter == author ? null : author;
+    }
+
+    /// <summary>Клик по «Движок» в деталях — фильтр по движку; повторный клик снимает.</summary>
+    [RelayCommand]
+    private void FilterByEngine(EngineType? engine) =>
+        EngineFilter = EngineFilter == engine ? null : engine;
+
+    /// <summary>Клик по «Статус разработки» в деталях — фильтр; повторный клик снимает.</summary>
+    [RelayCommand]
+    private void FilterByDevStatus(DevStatus? status) =>
+        DevStatusFilter = DevStatusFilter == status ? null : status;
+
+    /// <summary>Клик по жанру в деталях — фильтр; повторный клик снимает.</summary>
+    [RelayCommand]
+    private void FilterByGenre(string? genre)
+    {
+        if (!string.IsNullOrWhiteSpace(genre))
+            GenreFilter = GenreFilter == genre ? null : genre;
+    }
+
+    /// <summary>Сброс фильтра по разработчику.</summary>
+    [RelayCommand]
+    private void ClearAuthorFilter() => AuthorFilter = null;
+
+    /// <summary>Сброс фильтра по движку.</summary>
+    [RelayCommand]
+    private void ClearEngineFilter() => EngineFilter = null;
+
+    /// <summary>Сброс фильтра по статусу разработки.</summary>
+    [RelayCommand]
+    private void ClearDevStatusFilter() => DevStatusFilter = null;
+
+    /// <summary>Сброс фильтра по жанру.</summary>
+    [RelayCommand]
+    private void ClearGenreFilter() => GenreFilter = null;
+
+    // ---------- Запуск ----------
+
+    private bool CanPlay(Game? game)
+    {
+        var g = game ?? SelectedGame;
+        return g is not null && g.IsInstalled && !_runningGameIds.Contains(g.Id);
+    }
+
+    private void UpdateRunningState()
+    {
+        IsSelectedGameRunning = SelectedGame is not null && _runningGameIds.Contains(SelectedGame.Id);
+        OnPropertyChanged(nameof(PlayButtonText));
+        PlayCommand.NotifyCanExecuteChanged();
+    }
+
+    [RelayCommand]
+    private async Task OpenSettings()
+    {
+        if (ShowSettingsAsync is not null)
+            await ShowSettingsAsync(new SettingsViewModel());
+    }
+
+    /// <summary>Окно статистики по всей библиотеке (не по отфильтрованной выдаче).</summary>
+    [RelayCommand]
+    private async Task OpenStatistics()
+    {
+        if (ShowStatisticsAsync is not null)
+            await ShowStatisticsAsync(new StatisticsViewModel(_allGames)
+            {
+                NavigateToGame = NavigateToGame,
+                NavigateToTag = FilterByTagName,
+            });
+    }
+
+    /// <summary>Клик по игре в статистике: сбросить фильтры и выбрать её в списке.</summary>
+    public void NavigateToGame(Game? game)
+    {
+        if (game is null) return;
+        SearchText = string.Empty;
+        StatusFilter = null;
+        TagFilter = null;
+        AuthorFilter = null;
+        EngineFilter = null;
+        DevStatusFilter = null;
+        GenreFilter = null;
+        SelectedGames.Clear();
+        SelectedGames.Add(game);
+    }
+
+    /// <summary>Клик по тегу в статистике: включить фильтр по тегу с таким именем.</summary>
+    private void FilterByTagName(string? name)
+    {
+        var tag = _allGames
+            .SelectMany(g => g.Tags)
+            .FirstOrDefault(t => t.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (tag is not null) TagFilter = tag;
+    }
+
+    /// <summary>
+    /// Запуск игры по движку + учёт наигранного времени.
+    /// Живая сессия вынесена в RunSessionAsync — она считает время, чекпоинтит
+    /// его в БД и нужна TerminateRunningGamesAsync для ожидания записи.
+    /// </summary>
+    /// <summary>Пересобирает список вариантов запуска для меню ▾ у «ИГРАТЬ».</summary>
+    private void SyncLaunchOptions()
+    {
+        LaunchOptions.Clear();
+        var g = SelectedGame;
+        if (g is not null)
+        {
+            // Корневая папка сезонов — не вариант запуска: в меню не попадает.
+            if (!string.IsNullOrWhiteSpace(g.PrimaryPath) && !g.PrimaryIsContainer)
+                LaunchOptions.Add(new LaunchOption
+                {
+                    Label = "Основной",
+                    Available = g.TargetExists(g.PrimaryPath)
+                });
+
+            var index = 1;
+            foreach (var t in g.LaunchTargets.OrderBy(t => t.Id))
+            {
+                var fallback = Path.GetFileName(t.Path.TrimEnd('\\', '/'));
+                LaunchOptions.Add(new LaunchOption
+                {
+                    Target = t,
+                    Label = !string.IsNullOrWhiteSpace(t.Label)
+                        ? t.Label
+                        : (fallback?.Length > 0 ? fallback : $"Вариант {index}"),
+                    Available = g.TargetExists(t.Path)
+                });
+                index++;
+            }
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanPlay))]
+    private async Task Play(Game? game)
+    {
+        game ??= SelectedGame;
+        if (game is null) return;
+
+        // Несколько вариантов у выбранной игры — показываем меню сезонов
+        // под кнопкой вместо мгновенного запуска.
+        if (ReferenceEquals(game, SelectedGame))
+        {
+            SyncLaunchOptions();
+            if (LaunchOptions.Count > 1)
+            {
+                // false->true: гарантированно переоткрывает Popup, даже если
+                // IsOpen рассинхронизировался после light-dismiss.
+                SeasonMenuOpen = false;
+                SeasonMenuOpen = true;
+                return;
+            }
+        }
+
+        // Один вариант: основной путь, если жив; иначе первый живой сезон.
+        var targetPath = game.TargetExists(game.PrimaryPath)
+            ? game.PrimaryPath
+            : game.LaunchTargets.FirstOrDefault(t => game.TargetExists(t.Path))?.Path;
+
+        await PlayCore(game, targetPath);
+    }
+
+    /// <summary>Запуск конкретного варианта из меню под «ИГРАТЬ».</summary>
+    [RelayCommand]
+    private async Task PlayOption(LaunchOption? option)
+    {
+        SeasonMenuOpen = false;
+        var game = SelectedGame;
+        if (option is null || game is null || !option.Available) return;
+        if (_runningGameIds.Contains(game.Id)) return;
+
+        await PlayCore(game, option.Target?.Path ?? game.PrimaryPath);
+    }
+
+    private async Task PlayCore(Game game, string? targetPath)
+    {
+        if (!TryCreateStartInfo(game, targetPath, out var startInfo, out var error))
+        {
+            ShowError?.Invoke(error);
+            return;
+        }
+
+        // Фиксируем старт: статус Playing + запись в БД.
+        _runningGameIds.Add(game.Id);
+        if (game.Status == GameStatus.NotStarted)
+            game.Status = GameStatus.Playing;
+
+        OnPropertyChanged(nameof(SelectedGame));
+        NotifySelectedStats();
+        UpdateRunningState();
+        await SaveGameAsync(game);
+
+        Process? process;
+        try
+        {
+            process = Process.Start(startInfo);
+        }
+        catch (Exception ex)
+        {
+            _runningGameIds.Remove(game.Id);
+            UpdateRunningState();
+            ShowError?.Invoke($"Не удалось запустить игру:\n{ex.Message}");
+            return;
+        }
+
+        if (process is null)
+        {
+            _runningGameIds.Remove(game.Id);
+            UpdateRunningState();
+            ShowError?.Invoke("Не удалось запустить игру: процесс не был создан.");
+            return;
+        }
+
+        var session = RunSessionAsync(game, process);
+        _runningSessions[game.Id] = session;
+        try
+        {
+            await session;
+        }
+        finally
+        {
+            _runningSessions.Remove(game.Id);
+        }
+    }
+
+    /// <summary>
+    /// Живёт, пока процесс игры запущен. Накапливает наигранное время:
+    /// - время сна/гибернации ОС вычитается (SystemEvents.PowerModeChanged);
+    /// - раз в минуту пишет чекпоинт в БД — краш лаунчера теряет максимум минуту;
+    /// - при завершении процесса пишет финальное время и LastPlayed.
+    /// </summary>
+    private async Task RunSessionAsync(Game game, Process process)
+    {
+        var startedAt = DateTime.Now;
+        var baseline = game.PlayTimeSeconds;
+        var tracker = new SuspendTracker();
+
+        PowerModeChangedEventHandler? handler = null;
+        if (OperatingSystem.IsWindows())
+        {
+            handler = tracker.OnPowerModeChanged;
+            SystemEvents.PowerModeChanged += handler;
+        }
+        _runningProcesses[game.Id] = process;
+        ScreenshotService.Track(process.Id, game.Id, game.Title);
+        OverlayService.InjectAsync(process.Id); // инъекционный оверлей — best-effort
+
+        // Секунды «наиграно» без времени, проведённого системой в сне.
+        int Elapsed()
+        {
+            var now = DateTime.Now;
+            return Math.Max(0, (int)(now - startedAt - tracker.SuspendedSoFar(now)).TotalSeconds);
+        }
+
+        try
+        {
+            var waitTask = process.WaitForExitAsync();
+            while (!waitTask.IsCompleted)
+            {
+                await Task.WhenAny(waitTask, Task.Delay(TimeSpan.FromMinutes(1)));
+                if (waitTask.IsCompleted) break;
+
+                game.PlayTimeSeconds = baseline + Elapsed();
+                NotifySelectedStats();
+                try { await SaveGameAsync(game); }
+                catch { /* чекпоинт не критичен — финальная запись важнее */ }
+            }
+            await waitTask;
+
+            // Финальный учёт.
+            game.PlayTimeSeconds = baseline + Elapsed();
+            game.LastPlayed = DateTime.Now;
+            await SaveGameAsync(game);
+        }
+        finally
+        {
+            if (OperatingSystem.IsWindows() && handler is not null)
+                SystemEvents.PowerModeChanged -= handler;
+            _runningProcesses.Remove(game.Id);
+            ScreenshotService.Untrack(process.Id);
+            OverlayService.Untrack(process.Id);
+            _runningGameIds.Remove(game.Id);
+            UpdateRunningState();
+            OnPropertyChanged(nameof(SelectedGame));
+            NotifySelectedStats();
+        }
+    }
+
+    /// <summary>true, пока жива хотя бы одна игра, запущенная через лаунчер.</summary>
+    public bool HasRunningGames => _runningGameIds.Count > 0;
+
+    /// <summary>Текст предупреждения для диалога закрытия с учётом числа игр.</summary>
+    public string CloseWarningText
+    {
+        get
+        {
+            var names = string.Join(", ",
+                _allGames.Where(g => _runningGameIds.Contains(g.Id)).Select(g => $"«{g.Title}»"));
+            return _runningGameIds.Count == 1
+                ? $"Сейчас запущена игра {names}.\nЗавершить её и выйти?"
+                : $"Сейчас запущены игры: {names}.\nЗавершить их и выйти?";
+        }
+    }
+
+    /// <summary>
+    /// Принудительно завершает все запущенные игры (вместе с дочерними
+    /// процессами) и дожидается записи их наигранного времени в БД.
+    /// </summary>
+    public async Task TerminateRunningGamesAsync()
+    {
+        var sessions = _runningSessions.Values.ToList();
+        foreach (var process in _runningProcesses.Values)
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            catch { /* процесс мог завершиться между проверкой и kill */ }
+        }
+        try { await Task.WhenAll(sessions); }
+        catch { /* ошибки сессии не должны мешать выходу */ }
+    }
+
+    /// <summary>
+    /// Строит ProcessStartInfo под движок игры для конкретного варианта запуска
+    /// (targetPath — основной путь или путь сезона, относительный/абсолютный).
+    /// Возвращает false + текст ошибки, если путь не задан/не найден.
+    /// </summary>
+    private static bool TryCreateStartInfo(Game game, string? targetPath, out ProcessStartInfo startInfo, out string error)
+    {
+        startInfo = null!;
+        error = string.Empty;
+
+        if (game.EngineType == EngineType.RenPy_SDK)
+        {
+            var sdkPath = GetSetting(SettingKeys.RenPySdkPath);
+            if (string.IsNullOrWhiteSpace(sdkPath))
+            {
+                error = "Не задан путь к RenPy SDK.\nОткройте «Настройки» и укажите путь к renpy.exe.";
+                return false;
+            }
+
+            var sdkAbsolute = PathHelper.ToAbsolute(sdkPath);
+            if (!File.Exists(sdkAbsolute))
+            {
+                error = $"renpy.exe не найден:\n{sdkAbsolute}\nПроверьте путь в настройках.";
+                return false;
+            }
+
+            var gameFolder = PathHelper.ToAbsolute(targetPath);
+            if (string.IsNullOrWhiteSpace(gameFolder) || !Directory.Exists(gameFolder))
+            {
+                error = $"Папка игры не найдена:\n{gameFolder}\nВ ней должна лежать папка game.";
+                return false;
+            }
+
+            startInfo = new ProcessStartInfo
+            {
+                FileName = sdkAbsolute,
+                Arguments = $"\"{gameFolder}\"",
+                WorkingDirectory = Path.GetDirectoryName(sdkAbsolute)!,
+                UseShellExecute = true
+            };
+            return true;
+        }
+
+        var exe = PathHelper.ToAbsolute(targetPath);
+        if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))
+        {
+            var shown = string.IsNullOrWhiteSpace(exe) ? "(путь не задан)" : exe;
+            error = $"Исполняемый файл не найден:\n{shown}\nПроверьте путь в свойствах игры.";
+            return false;
+        }
+
+        startInfo = new ProcessStartInfo
+        {
+            FileName = exe,
+            WorkingDirectory = Path.GetDirectoryName(exe)!,
+            UseShellExecute = true
+        };
+        return true;
+    }
+
+    private static string GetSetting(string key)
+    {
+        using var db = new LauncherDbContext();
+        return db.AppSettings.Find(key)?.Value ?? string.Empty;
+    }
+
+    /// <summary>
+    /// Сохраняет скалярные поля игры через отслеживаемую сущность.
+    /// Update(detached) нельзя: EF пересоздал бы join-строки GameTags -> UNIQUE crash.
+    /// </summary>
+    private static async Task SaveGameAsync(Game game)
+    {
+        using var db = new LauncherDbContext();
+        var tracked = await db.Games.FindAsync(game.Id);
+        if (tracked is null) return;
+        db.Entry(tracked).CurrentValues.SetValues(game);
+        await db.SaveChangesAsync();
+    }
+
+    // ---------- Игры (CRUD) ----------
+
+    /// <summary>Открывает папку с игрой в проводнике (с выделением exe).</summary>
+    [RelayCommand]
+    private void OpenGameFolder(Game? game)
+    {
+        if (game is null) return;
+
+        try
+        {
+            if (game.EngineType == EngineType.RenPy_SDK)
+            {
+                var folder = PathHelper.ToAbsolute(game.GameFolderPath);
+                if (Directory.Exists(folder))
+                {
+                    Process.Start("explorer.exe", $"\"{folder}\"");
+                }
+                else
+                {
+                    ShowError?.Invoke($"Папка игры не найдена:\n{folder}");
+                }
+                return;
+            }
+
+            var exe = PathHelper.ToAbsolute(game.ExecutablePath);
+            if (Directory.Exists(exe))
+            {
+                // Основной путь — корневая папка: открываем её саму.
+                Process.Start("explorer.exe", $"\"{exe}\"");
+                return;
+            }
+            var dir = Path.GetDirectoryName(exe);
+            if (File.Exists(exe))
+            {
+                Process.Start("explorer.exe", $"/select,\"{exe}\"");
+            }
+            else if (dir is not null && Directory.Exists(dir))
+            {
+                Process.Start("explorer.exe", $"\"{dir}\"");
+            }
+            else
+            {
+                ShowError?.Invoke($"Папка игры не найдена:\n{exe}");
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowError?.Invoke($"Не удалось открыть папку:\n{ex.Message}");
+        }
+    }
+
+    /// <summary>Удаляет игру из библиотеки (файлы игры на диске не трогает).</summary>
+    [RelayCommand]
+    private async Task DeleteGame(Game? game)
+    {
+        if (game is null || ShowConfirmAsync is null) return;
+
+        var confirmed = await ShowConfirmAsync(new ConfirmDialogViewModel(
+            "Удалить игру",
+            $"Удалить «{game.Title}» из библиотеки?\nФайлы игры на диске не затрагиваются.",
+            "Удалить"));
+        if (!confirmed) return;
+
+        using var db = new LauncherDbContext();
+        await db.Games.Where(g => g.Id == game.Id).ExecuteDeleteAsync();
+
+        PathHelper.DeleteImageFile(game.CoverPath);
+        PathHelper.DeleteImageFile(game.BackgroundPath);
+
+        _allGames.Remove(game);
+        SelectedGames.Remove(game);
+        ApplyFilter();
+    }
+
+    [RelayCommand]
+    private async Task AddGame()
+    {
+        if (ShowGameEditorAsync is null) return;
+
+        var vm = new AddEditGameViewModel();
+        if (await ShowGameEditorAsync(vm) is not { } result) return;
+
+        var game = new Game();
+        ApplyDialogToGame(result, game);
+
+        using var db = new LauncherDbContext();
+        ApplyTagsToGame(db, result, game);
+        db.Games.Add(game);
+        db.SaveChanges();
+
+        _allGames.Add(game);
+        ApplyFilter();
+
+        SelectedGames.Clear();
+        SelectedGames.Add(game);
+    }
+
+    [RelayCommand]
+    private async Task EditGame(Game? game)
+    {
+        if (game is null || ShowGameEditorAsync is null) return;
+
+        var vm = new AddEditGameViewModel(game);
+        if (await ShowGameEditorAsync(vm) is not { } result) return;
+
+        ApplyDialogToGame(result, game);
+
+        // Сохраняем через отслеживаемую сущность: SetValues копирует только
+        // скаляры, а Tags выставляем сами — EF корректно диффит GameTags.
+        using var db = new LauncherDbContext();
+        var tracked = db.Games
+            .Include(g => g.Tags)
+            .Include(g => g.LaunchTargets)
+            .FirstOrDefault(g => g.Id == game.Id);
+        if (tracked is not null)
+        {
+            db.Entry(tracked).CurrentValues.SetValues(game);
+            // SetValues не трогает навигации — варианты запуска пересобираем сами.
+            tracked.LaunchTargets.Clear();
+            foreach (var t in game.LaunchTargets)
+                tracked.LaunchTargets.Add(new LaunchTarget { Label = t.Label, Path = t.Path });
+            ApplyTagsToGame(db, result, tracked);
+            db.SaveChanges();
+            game.Tags = new List<Tag>(tracked.Tags);
+        }
+
+        // Game — обычная POCO-модель: пересобираем список и перевыбираем.
+        ApplyFilter();
+        SelectedGames.Clear();
+        SelectedGames.Add(game);
+    }
+
+    /// <summary>
+    /// Точка-оценка в деталях: клик ставит оценку, повторный клик по той же снимает (→ None).
+    /// Пишет одно поле в БД без загрузки сущности.
+    /// </summary>
+    [RelayCommand]
+    private void SetRating(string? rating)
+    {
+        var game = SelectedGame;
+        if (game is null || !Enum.TryParse<UserRating>(rating, out var value)) return;
+
+        var next = game.Rating == value ? UserRating.None : value;
+        game.Rating = next;
+        SelectedRating = next;
+
+        using var db = new LauncherDbContext();
+        db.Games.Where(g => g.Id == game.Id)
+                .ExecuteUpdate(s => s.SetProperty(g => g.Rating, next));
+    }
+
+    /// <summary>Быстрая смена статуса прохождения из контекстного меню —
+    /// одно поле в БД, без открытия редактора.</summary>
+    public void SetStatus(Game? game, GameStatus status)
+    {
+        if (game is null || game.Status == status) return;
+        game.Status = status;
+        if (SelectedGame?.Id == game.Id) NotifySelectedStats();
+        using var db = new LauncherDbContext();
+        db.Games.Where(g => g.Id == game.Id)
+                .ExecuteUpdate(s => s.SetProperty(g => g.Status, status));
+    }
+
+    /// <summary>
+    /// Превращает чипы тегов диалога в связи Game-Tag: существующие теги
+    /// подхватываются из БД регистронезависимо, новые создаются.
+    /// </summary>
+    private static void ApplyTagsToGame(LauncherDbContext db, AddEditGameViewModel vm, Game game)
+    {
+        var resolved = new List<Tag>();
+        foreach (var name in vm.TagChips)
+        {
+            var tag = db.Tags.Local.FirstOrDefault(t => t.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                      ?? db.Tags.FirstOrDefault(t => t.Name.ToLower() == name.ToLower());
+            if (tag is null)
+            {
+                tag = new Tag { Name = name };
+                db.Tags.Add(tag);
+            }
+            resolved.Add(tag);
+        }
+        game.Tags = resolved;
+    }
+
+    /// <summary>
+    /// Переносит данные из VM диалога в сущность:
+    /// новые картинки копируются в Images\ (в БД — только имя файла),
+    /// путь к игре сохраняется относительным.
+    /// </summary>
+    private static void ApplyDialogToGame(AddEditGameViewModel vm, Game game)
+    {
+        game.Title = vm.Title.Trim();
+        game.Author = vm.Author.Trim();
+        game.Version = vm.Version.Trim();
+        game.Description = vm.Description.Trim();
+        game.EngineType = vm.SelectedEngine;
+        game.Status = vm.SelectedStatus;
+        game.DevStatus = vm.SelectedDevStatus;
+        game.AddedAt ??= DateTime.Now;
+        game.PlayTimeSeconds = Math.Max(0, (int)vm.PlayTimeSeconds);
+        game.Genres = string.Join(", ", vm.GenreChips);
+
+        if (Path.IsPathFullyQualified(vm.CoverPath))
+        {
+            PathHelper.DeleteImageFile(game.CoverPath);
+            game.CoverPath = PathHelper.CopyImageToStore(vm.CoverPath);
+            PathHelper.DeleteIfTempDownload(vm.CoverPath);
+        }
+        else if (string.IsNullOrWhiteSpace(vm.CoverPath))
+        {
+            PathHelper.DeleteImageFile(game.CoverPath);
+            game.CoverPath = string.Empty;
+        }
+
+        if (Path.IsPathFullyQualified(vm.BackgroundPath))
+        {
+            PathHelper.DeleteImageFile(game.BackgroundPath);
+            game.BackgroundPath = PathHelper.CopyImageToStore(vm.BackgroundPath);
+            PathHelper.DeleteIfTempDownload(vm.BackgroundPath);
+        }
+        else if (string.IsNullOrWhiteSpace(vm.BackgroundPath))
+        {
+            PathHelper.DeleteImageFile(game.BackgroundPath);
+            game.BackgroundPath = string.Empty;
+        }
+
+        if (Path.IsPathFullyQualified(vm.CardPath))
+        {
+            PathHelper.DeleteImageFile(game.CardPath);
+            game.CardPath = PathHelper.CopyImageToStore(vm.CardPath);
+            PathHelper.DeleteIfTempDownload(vm.CardPath);
+        }
+        else if (string.IsNullOrWhiteSpace(vm.CardPath))
+        {
+            PathHelper.DeleteImageFile(game.CardPath);
+            game.CardPath = string.Empty;
+        }
+
+        var relativeGamePath = PathHelper.ToRelative(vm.GamePath);
+        if (vm.SelectedEngine == EngineType.RenPy_SDK)
+        {
+            game.GameFolderPath = relativeGamePath;
+            game.ExecutablePath = string.Empty;
+        }
+        else
+        {
+            game.ExecutablePath = relativeGamePath;
+            game.GameFolderPath = string.Empty;
+        }
+
+        game.SizeBytes = vm.SizeBytes;
+        game.LaunchTargets = vm.ExtraTargets
+            .Where(t => !string.IsNullOrWhiteSpace(t.Path))
+            .Select(t => new LaunchTarget
+            {
+                Label = t.Label.Trim(),
+                Path = PathHelper.ToRelative(t.Path)
+            })
+            .ToList();
+        game.RefreshInstalled();
+    }
+
+    // ---------- Данные ----------
+
+    private void LoadData()
+    {
+        using var db = new LauncherDbContext();
+        _allGames.AddRange(db.Games
+            .Include(g => g.Tags)
+            .Include(g => g.LaunchTargets)
+            .AsNoTracking()
+            .ToList());
+        foreach (var game in _allGames)
+            game.RefreshInstalled();
+    }
+
+    private void ApplyFilter()
+    {
+        // Запоминаем выбор заранее: Games.Clear() сбрасывает выделение
+        // в ListBox, и синк через SelectedGames обнулит SelectedGame.
+        var keep = SelectedGame;
+
+        Games.Clear();
+        foreach (var game in ApplySort(_allGames.Where(MatchesFilters)))
+            Games.Add(game);
+
+        // Сохраняем выбор, если игра осталась в выдаче, иначе — первая.
+        var target = keep is not null && Games.Contains(keep) ? keep : Games.FirstOrDefault();
+        SelectedGames.Clear();
+        if (target is not null)
+            SelectedGames.Add(target);
+
+        OnPropertyChanged(nameof(IsEmpty));
+        OnPropertyChanged(nameof(EmptyStateText));
+    }
+
+    private IEnumerable<Game> ApplySort(IEnumerable<Game> source) => SelectedSort?.Mode switch
+    {
+        SortMode.TitleDesc => source.OrderByDescending(g => g.Title, StringComparer.CurrentCultureIgnoreCase),
+        SortMode.PlayTimeDesc => source.OrderByDescending(g => g.PlayTimeSeconds),
+        SortMode.AddedDesc => source.OrderByDescending(g => g.AddedAt ?? DateTime.MinValue),
+        _ => source.OrderBy(g => g.Title, StringComparer.CurrentCultureIgnoreCase),
+    };
+
+    private bool MatchesFilters(Game game)
+    {
+        if (StatusFilter is not null && game.Status != StatusFilter.Value)
+            return false;
+        if (TagFilter is not null && game.Tags.All(t => t.Id != TagFilter.Id))
+            return false;
+        if (AuthorFilter is not null
+            && !string.Equals(game.Author, AuthorFilter, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (EngineFilter is not null && game.EngineType != EngineFilter.Value)
+            return false;
+        if (DevStatusFilter is not null && game.DevStatus != DevStatusFilter.Value)
+            return false;
+        if (GenreFilter is not null
+            && !ParseNameList(game.Genres).Contains(GenreFilter, StringComparer.OrdinalIgnoreCase))
+            return false;
+        return string.IsNullOrWhiteSpace(SearchText)
+            || game.Title.Contains(SearchText, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Накапливает время, проведённое ОС в сне/гибернации, чтобы вычесть
+    /// его из наигранного времени. Подписывается на SystemEvents.PowerModeChanged.
+    /// </summary>
+    private sealed class SuspendTracker
+    {
+        private DateTime? _suspendStart;
+
+        /// <summary>Полностью завершённые интервалы сна.</summary>
+        public TimeSpan Suspended { get; private set; }
+
+        /// <summary>Все интервалы сна, включая текущий незавершённый.</summary>
+        public TimeSpan SuspendedSoFar(DateTime now) =>
+            Suspended + (_suspendStart is { } s ? now - s : TimeSpan.Zero);
+
+        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+        public void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Suspend)
+                _suspendStart = DateTime.Now;
+            else if (e.Mode == PowerModes.Resume && _suspendStart is { } s)
+            {
+                Suspended += DateTime.Now - s;
+                _suspendStart = null;
+            }
+        }
+    }
+}
+
+/// <summary>
+/// Вариант запуска в меню ▾ у кнопки «ИГРАТЬ».
+/// Target == null — «основной» путь игры; иначе — запись LaunchTargets.
+/// </summary>
+public sealed class LaunchOption
+{
+    public LaunchTarget? Target { get; init; }
+
+    public string Label { get; init; } = string.Empty;
+
+    /// <summary>Существуют ли файлы этого варианта на диске.</summary>
+    public bool Available { get; init; }
+}
