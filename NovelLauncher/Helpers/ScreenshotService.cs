@@ -14,8 +14,10 @@ namespace NovelLauncher.Helpers;
 /// Снимок — окно игры (или весь экран, если hwnd не найден) →
 /// screenshots/&lt;название игры&gt;/yyyy-MM-dd_HH-mm-ss-fff.png
 ///
-/// Хук живёт всё время работы приложения (в т.ч. свёрнутого в трей —
-/// скриншоты снимаются и при скрытом окне лаунчера).
+/// Хук ставится при запуске первой игры и снимается, когда закрыта последняя:
+/// пока игр нет, нажатия клавиш во всей системе не проходят через лаунчер.
+/// Пока игра идёт, хук работает и при свёрнутом в трей окне.
+/// Ставится на UI-потоке — low-level хуку нужен поток с очередью сообщений.
 /// </summary>
 public static class ScreenshotService
 {
@@ -47,14 +49,32 @@ public static class ScreenshotService
     }
 
     /// <summary>Регистрирует процесс игры — пока он жив, F12 пишет скриншоты.</summary>
-    public static void Track(int processId, int gameId, string gameTitle) =>
+    public static void Track(int processId, int gameId, string gameTitle)
+    {
         Tracked[processId] = (gameId, gameTitle);
+        RunOnUiThread(Init);
+    }
 
-    public static void Untrack(int processId) =>
+    /// <summary>Процесс игры завершился. Последняя игра — снимаем хук.</summary>
+    public static void Untrack(int processId)
+    {
         Tracked.TryRemove(processId, out _);
+        RunOnUiThread(() =>
+        {
+            if (Tracked.IsEmpty) Shutdown();
+        });
+    }
 
-    /// <summary>Ставит глобальный хук. Идемпотентно, вызывать один раз на старте.</summary>
-    public static void Init()
+    private static void RunOnUiThread(Action action)
+    {
+        if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+            action();
+        else
+            Avalonia.Threading.Dispatcher.UIThread.Post(action);
+    }
+
+    /// <summary>Ставит глобальный хук. Идемпотентно.</summary>
+    private static void Init()
     {
         if (!OperatingSystem.IsWindows() || _hookId != IntPtr.Zero) return;
         _hookProc = HookCallback;

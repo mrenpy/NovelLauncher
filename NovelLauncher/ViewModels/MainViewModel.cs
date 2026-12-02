@@ -4,7 +4,11 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.EntityFrameworkCore;
@@ -59,10 +63,42 @@ public partial class MainViewModel : ViewModelBase
     public ObservableCollection<LaunchOption> LaunchOptions { get; } = new();
 
     /// <summary>Скриншоты выбранной игры — файлы из screenshots/&lt;название&gt;/ (новейшие первыми).</summary>
-    public ObservableCollection<string> ScreenshotPaths { get; } = new();
+    public ObservableCollection<ScreenshotItem> Screenshots { get; } = new();
 
     /// <summary>Есть ли скриншоты у выбранной игры — видимость блока карусели.</summary>
-    public bool HasScreenshots => ScreenshotPaths.Count > 0;
+    public bool HasScreenshots => Screenshots.Count > 0;
+
+    /// <summary>Номер актуальной загрузки миниатюр — устаревшие циклы загрузки выходят.</summary>
+    private int _shotsVersion;
+
+    /// <summary>Номер последнего вызова SyncScreenshots — отменяет отложенную очистку ленты.</summary>
+    private int _shotsSyncToken;
+
+    /// <summary>Рамка миниатюры скриншота в пикселях: плитка 240×135 DIP при текущем масштабе.</summary>
+    private static (int Width, int Height) ShotThumbBox => ThumbnailCache.PixelBox(240, 135);
+
+    // ---------- Фон главного окна ----------
+
+    /// <summary>Фоновый арт выбранной игры, декодированный под размер экрана.</summary>
+    [ObservableProperty]
+    private Bitmap? _backgroundImage;
+
+    /// <summary>Заранее размытая копия фона (вместо живого BlurEffect).</summary>
+    [ObservableProperty]
+    private Bitmap? _backgroundBlurImage;
+
+    /// <summary>Размер области фона в DIP; пока окно его не сообщило — фон не грузим.</summary>
+    private Size? _bgViewport;
+
+    /// <summary>Рамка декодирования фона в пикселях (размер экрана).</summary>
+    private PixelSize _bgDecodeBox = new(1920, 1080);
+
+    /// <summary>
+    /// Что показано сейчас и что запрошено последним (ключ: файл + рамка декодирования).
+    /// Загрузка, закончившаяся под другой ключ, чем запрошенный, выбрасывается.
+    /// </summary>
+    private string? _bgShownKey;
+    private string? _bgRequestedKey;
 
     /// <summary>Оценка выбранной игры — зеркалит SelectedGame.Rating для реактивных точек.</summary>
     [ObservableProperty]
@@ -147,7 +183,7 @@ public partial class MainViewModel : ViewModelBase
     {
         SelectedGames.CollectionChanged += (_, _) => OnSelectionChanged();
 
-        ScreenshotService.Init();
+        // Хук клавиатуры ставится только пока запущена игра (ScreenshotService.Track).
         ScreenshotService.ShotSaved += OnShotSaved;
 
         LoadData();
@@ -209,6 +245,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(SelectedGameSize));
         OnPropertyChanged(nameof(SelectedGameInstalledText));
         NotifySelectedStats();
+        RequestBackground();
     }
 
     private void OnSelectionChanged()
@@ -225,29 +262,317 @@ public partial class MainViewModel : ViewModelBase
     /// </summary>
     public void SyncScreenshots()
     {
-        ScreenshotPaths.Clear();
+        var token = ++_shotsSyncToken;
         var game = SelectedGame;
         if (game is null)
         {
-            OnPropertyChanged(nameof(HasScreenshots));
+            // Выбор при поиске/фильтрации «моргает»: null и сразу та же игра.
+            // Ленту очищаем не сразу, а только если выбор так и остался пустым —
+            // иначе каждое нажатие клавиши в поиске пересобирало бы её с нуля.
+            if (Screenshots.Count > 0)
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (token == _shotsSyncToken) ApplyScreenshotFiles(new List<string>());
+                }, DispatcherPriority.Background);
             return;
         }
 
-        var dir = ScreenshotService.DirFor(game.Title);
-        if (Directory.Exists(dir))
-        {
-            var files = Directory
-                .EnumerateFiles(dir)
-                .Where(f => f.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
-                         || f.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)
-                         || f.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase)
-                         || f.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase)
-                         || f.EndsWith(".webp", StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(File.GetLastWriteTimeUtc);
-            foreach (var f in files)
-                ScreenshotPaths.Add(f);
-        }
+        ApplyScreenshotFiles(ListScreenshotFiles(game.Title));
+    }
+
+    private void ApplyScreenshotFiles(List<string> files)
+    {
+        // Ничего не поменялось (частый случай: окно просто снова получило фокус).
+        if (files.Count == Screenshots.Count
+            && files.SequenceEqual(Screenshots.Select(s => s.Path), StringComparer.OrdinalIgnoreCase))
+            return;
+
+        // Уже загруженные миниатюры переиспользуем, ушедшие — освобождаем.
+        var existing = new Dictionary<string, ScreenshotItem>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in Screenshots)
+            existing[item.Path] = item;
+
+        var box = ShotThumbBox;
+        var next = new List<ScreenshotItem>(files.Count);
+        foreach (var f in files)
+            next.Add(existing.Remove(f, out var item)
+                ? item
+                : new ScreenshotItem(f, ThumbnailCache.Screenshots.TryGet(f, box.Width, box.Height)));
+
+        Screenshots.Clear();
+        foreach (var item in next)
+            Screenshots.Add(item);
+        foreach (var removed in existing.Values)
+            removed.Dispose();
+
         OnPropertyChanged(nameof(HasScreenshots));
+        _ = LoadScreenshotThumbnailsAsync(++_shotsVersion);
+    }
+
+    private static List<string> ListScreenshotFiles(string gameTitle)
+    {
+        var dir = ScreenshotService.DirFor(gameTitle);
+        if (!Directory.Exists(dir)) return new List<string>();
+
+        return Directory
+            .EnumerateFiles(dir)
+            .Where(f => f.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+                     || f.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)
+                     || f.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase)
+                     || f.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase)
+                     || f.EndsWith(".webp", StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(File.GetLastWriteTimeUtc)
+            .ToList();
+    }
+
+    /// <summary>
+    /// Догружает миниатюры ленты по одной, в фоне — UI не замирает,
+    /// даже если у игры десятки скриншотов, а слабый CPU не грузится целиком.
+    /// </summary>
+    private async Task LoadScreenshotThumbnailsAsync(int version)
+    {
+        foreach (var item in Screenshots.ToList())
+        {
+            if (version != _shotsVersion) return; // ленту пересобрали — продолжит новый цикл
+            if (item.IsDisposed || item.IsLoading || item.Thumbnail is not null) continue;
+
+            item.IsLoading = true;
+            Bitmap? bitmap = null;
+            try
+            {
+                var path = item.Path;
+                var box = ShotThumbBox;
+                bitmap = await Task.Run(() => ThumbnailCache.Screenshots.GetOrLoad(path, box.Width, box.Height));
+            }
+            catch
+            {
+                // Битый/занятый файл — остаётся пустая плитка, как и раньше.
+            }
+            finally
+            {
+                item.IsLoading = false;
+            }
+            item.SetThumbnail(bitmap);
+        }
+    }
+
+    // ---------- Фон ----------
+
+    /// <summary>
+    /// Окно сообщает размер области фона (DIP) и размер экрана (пиксели).
+    /// Первый вызов запускает загрузку фона. Если поменялся только размер окна —
+    /// файл не перечитывается: пересчитывается лишь размытая копия (миллисекунды).
+    /// </summary>
+    public void SetBackgroundViewport(Size viewportDip, PixelSize decodeBox)
+    {
+        if (viewportDip.Width < 1 || viewportDip.Height < 1) return;
+        _bgViewport = viewportDip;
+        _bgDecodeBox = decodeBox;
+        if (_bgShown is { } shown) EnsureBlur(shown);
+        RequestBackground();
+    }
+
+    /// <summary>
+    /// Запросить фон выбранной игры. Декодирование и размытие — в фоне,
+    /// старая картинка остаётся на экране, пока не готова новая.
+    /// </summary>
+    private void RequestBackground()
+    {
+        if (_bgViewport is not { } viewport) return;
+
+        // Ключ — файл и рамка декодирования (экран). Размер окна в ключ не входит:
+        // от него зависит только размытая копия, её пересчитывает EnsureBlur.
+        var path = ResolveImageFile(SelectedGame?.BackgroundPath);
+        var key = path is null
+            ? null
+            : FormattableString.Invariant(
+                $"{path}|{File.GetLastWriteTimeUtc(path).Ticks}|{_bgDecodeBox.Width}x{_bgDecodeBox.Height}");
+
+        if (key == _bgRequestedKey) return; // уже запрошено
+        _bgRequestedKey = key;              // всё, что грузится под другой ключ, — больше не нужно
+
+        if (key == _bgShownKey) return;     // вернулись к тому, что на экране
+
+        if (path is null)
+        {
+            // Выбор при фильтрации «моргает»: null и сразу та же игра.
+            // Гасим фон не сразу, а если выбор так и остался пустым.
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_bgRequestedKey is null) ShowBackground(null, null);
+            }, DispatcherPriority.Background);
+            return;
+        }
+
+        // Недавно показанный фон — сразу из кэша, без декодирования.
+        if (FindCachedBackground(key!) is { } cached)
+        {
+            ShowBackground(cached, key);
+            return;
+        }
+
+        StartBackgroundLoad(path, key!, viewport);
+    }
+
+    /// <summary>Ключи фонов, которые сейчас декодируются: один файл не грузим дважды.</summary>
+    private readonly HashSet<string> _bgLoading = new();
+
+    private void StartBackgroundLoad(string path, string key, Size viewport)
+    {
+        // Тот же файл уже в работе (например, выбор «моргнул» на той же игре) —
+        // дожидаемся его, а не начинаем заново.
+        if (!_bgLoading.Add(key)) return;
+        _ = LoadBackgroundAsync(path, key, _bgDecodeBox, viewport);
+    }
+
+    private async Task LoadBackgroundAsync(string path, string key, PixelSize box, Size viewport)
+    {
+        BackgroundEntry? entry = null;
+        var skipped = false;
+        try
+        {
+            (entry, skipped) = await Task.Run(() =>
+            {
+                // Пока ждали очереди, выбрали другую игру — не тратим CPU.
+                if (Volatile.Read(ref _bgRequestedKey) != key)
+                    return ((BackgroundEntry?)null, true);
+
+                using var decoded = ImageDecoder.DecodeToFill(path, box.Width, box.Height);
+                if (decoded is null) return (null, false);
+
+                var blurSource = ImageDecoder.MakeBlurSource(decoded);
+                return (new BackgroundEntry(key, ImageDecoder.ToAvalonia(decoded), blurSource)
+                {
+                    Blur = ImageDecoder.MakeBlurredBackground(blurSource, viewport.Width, viewport.Height),
+                    BlurViewport = viewport,
+                }, false);
+            });
+        }
+        catch
+        {
+            // Битый файл — фон просто пустой, как раньше.
+        }
+        finally
+        {
+            _bgLoading.Remove(key); // продолжение — на UI-потоке, как и все обращения к _bgLoading
+        }
+
+        if (key != _bgRequestedKey)
+        {
+            entry?.Release(); // пока грузили, выбрали другую игру
+            return;
+        }
+
+        if (skipped)
+        {
+            // Загрузку пропустили, а этот фон снова нужен (вернулись к игре) — грузим.
+            if (_bgViewport is { } vp) StartBackgroundLoad(path, key, vp);
+            return;
+        }
+
+        if (entry is null)
+        {
+            ShowBackground(null, key); // не загрузился — пусто, повторно не пытаемся
+            return;
+        }
+
+        _bgCache.AddFirst(entry);
+        ShowBackground(entry, key);
+    }
+
+    // Последние показанные фоны: возврат к недавней игре — мгновенный.
+    // Держим немного — каждый фон занимает ~8 МБ (и столько же на видеокарте).
+    private const int BackgroundCacheSize = 3;
+    private readonly LinkedList<BackgroundEntry> _bgCache = new();
+    private BackgroundEntry? _bgShown;
+
+    /// <summary>
+    /// Фон в кэше: резкая картинка под экран, уменьшенная копия для размытия
+    /// и сама размытая копия под текущий размер окна. После загрузки все поля
+    /// трогаются только на UI-потоке.
+    /// </summary>
+    private sealed class BackgroundEntry(string key, Bitmap sharp, SkiaSharp.SKBitmap blurSource)
+    {
+        public string Key { get; } = key;
+        public Bitmap Sharp { get; } = sharp;
+        public SkiaSharp.SKBitmap BlurSource { get; } = blurSource;
+        public Bitmap? Blur { get; set; }
+        public Size BlurViewport { get; set; }
+
+        /// <summary>Освободить всё. Вызывать, только когда Image на эти картинки уже не смотрит.</summary>
+        public void Release()
+        {
+            ImageDecoder.DisposeLater(Sharp);
+            ImageDecoder.DisposeLater(Blur);
+            BlurSource.Dispose(); // наша, рендер её не видит
+        }
+    }
+
+    private BackgroundEntry? FindCachedBackground(string key)
+    {
+        for (var node = _bgCache.First; node is not null; node = node.Next)
+            if (node.Value.Key == key)
+                return node.Value;
+        return null;
+    }
+
+    /// <summary>
+    /// Размытая копия должна соответствовать текущему размеру окна (её кадр —
+    /// та же часть картинки, что видна в окне). Если окно поменяло размер —
+    /// пересчитываем из уменьшенной копии прямо здесь: это пара миллисекунд.
+    /// </summary>
+    private void EnsureBlur(BackgroundEntry entry)
+    {
+        if (_bgViewport is not { } viewport || entry.BlurViewport == viewport) return;
+
+        Bitmap? blur = null;
+        try
+        {
+            blur = ImageDecoder.MakeBlurredBackground(entry.BlurSource, viewport.Width, viewport.Height);
+        }
+        catch
+        {
+            // Без размытого слоя фон просто резкий до низа.
+        }
+
+        var old = entry.Blur;
+        entry.Blur = blur;
+        entry.BlurViewport = viewport;
+        if (ReferenceEquals(entry, _bgShown))
+            BackgroundBlurImage = blur;
+        ImageDecoder.DisposeLater(old); // Image уже смотрит на новую копию
+    }
+
+    private void ShowBackground(BackgroundEntry? entry, string? key)
+    {
+        if (entry is not null) EnsureBlur(entry);
+
+        BackgroundImage = entry?.Sharp;
+        BackgroundBlurImage = entry?.Blur;
+        _bgShown = entry;
+        _bgShownKey = key;
+
+        if (entry is null) return;
+
+        // Показанный — самый свежий; лишние старые освобождаем.
+        // Показанный фон не вытесняется никогда: Image смотрит на него.
+        _bgCache.Remove(entry);
+        _bgCache.AddFirst(entry);
+        while (_bgCache.Count > BackgroundCacheSize)
+        {
+            var victim = _bgCache.Last!.Value;
+            if (ReferenceEquals(victim, _bgShown)) break;
+            _bgCache.RemoveLast();
+            victim.Release();
+        }
+    }
+
+    /// <summary>Имя файла из БД (или абсолютный путь) -> существующий файл или null.</summary>
+    private static string? ResolveImageFile(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        var full = Path.IsPathFullyQualified(path) ? path : Path.Combine(PathHelper.ImagesDirectory, path);
+        return File.Exists(full) ? full : null;
     }
 
     /// <summary>

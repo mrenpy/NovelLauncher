@@ -6,6 +6,8 @@ using Avalonia.Controls;
 using Avalonia.Controls.Notifications;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Threading;
 using NovelLauncher.Models;
 using NovelLauncher.ViewModels;
 
@@ -63,6 +65,91 @@ public partial class MainWindow : Window
         // Стартовое состояние — окно открывается развёрнутым.
         if (maxIconBox is not null) maxIconBox.IsVisible = WindowState != WindowState.Maximized;
         if (maxIconRestore is not null) maxIconRestore.IsVisible = WindowState == WindowState.Maximized;
+
+        // Размер области фона, экран и масштаб -> ViewModel (под них декодируется
+        // и размывается арт, считаются рамки миниатюр). Первый раз — когда окно
+        // открылось: до этого Avalonia раскладывает его в 1280×720, ещё не развёрнутым.
+        // Дальше — с задержкой, чтобы при ресайзе мышью не пересчитывать на каждом шаге.
+        _viewportTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+        _viewportTimer.Tick += (_, _) =>
+        {
+            _viewportTimer.Stop();
+            PushBackgroundViewport();
+        };
+        Opened += (_, _) =>
+        {
+            _opened = true;
+            _viewportTimer.Stop();
+            PushBackgroundViewport();
+        };
+        if (this.FindControl<Grid>("BackgroundLayer") is { } backgroundLayer)
+            backgroundLayer.SizeChanged += (_, _) =>
+            {
+                UpdateBlurMask(); // маска — сразу, она дешёвая
+                ScheduleViewportPush();
+            };
+        // Переезд на другой монитор / смена DPI без изменения размера в DIP.
+        PositionChanged += (_, _) => ScheduleViewportPush();
+        ScalingChanged += (_, _) => ScheduleViewportPush();
+    }
+
+    private bool _opened;
+
+    private readonly DispatcherTimer _viewportTimer;
+
+    private void ScheduleViewportPush()
+    {
+        if (!_opened) return;
+        _viewportTimer.Stop();
+        _viewportTimer.Start();
+    }
+
+    private void PushBackgroundViewport()
+    {
+        if (DataContext is not MainViewModel vm
+            || this.FindControl<Grid>("BackgroundLayer") is not { } layer)
+            return;
+
+        var size = layer.Bounds.Size;
+        if (size.Width < 1 || size.Height < 1) return; // свёрнуто/ещё не размещено
+
+        // Пикселей на DIP для миниатюр: DPI × масштаб Viewbox (эталон разметки 1440 DIP),
+        // но не меньше DPI — те же рамки используют окна без Viewbox (редактор, статистика).
+        var scaling = RenderScaling;
+        var viewboxScale = this.FindControl<Viewbox>("ContentViewbox") is { Bounds.Width: > 0 } viewbox
+            ? viewbox.Bounds.Width / 1440.0
+            : 1.0;
+        Helpers.ThumbnailCache.DisplayScale = scaling * Math.Max(1.0, viewboxScale);
+
+        // Декодируем под весь экран (а не под текущее окно), чтобы при
+        // разворачивании не перечитывать файл; но не меньше самого окна.
+        var screen = (Screens.ScreenFromWindow(this) ?? Screens.Primary)?.Bounds.Size;
+        var box = new PixelSize(
+            Math.Max(screen?.Width ?? 0, (int)Math.Ceiling(size.Width * scaling)),
+            Math.Max(screen?.Height ?? 0, (int)Math.Ceiling(size.Height * scaling)));
+
+        vm.SetBackgroundViewport(size, box);
+    }
+
+    /// <summary>
+    /// Геометрия маски размытого слоя — как была с живым BlurEffect Radius=48.
+    /// Avalonia растягивала область маски на поля эффекта: ceil(48)+1 = 49 DIP
+    /// с каждой стороны, поэтому градиент 55%→100% шёл от 0.55·(H+98)−49 до H+49.
+    /// Без эффекта поля нет — пересчитываем точки, чтобы картинка не изменилась.
+    /// </summary>
+    private void UpdateBlurMask()
+    {
+        // Высота берётся у слоя: Image без картинки имеет нулевой размер,
+        // а с картинкой (Stretch=Fill) занимает слой целиком.
+        if (this.FindControl<Image>("BlurLayerImage") is not { OpacityMask: LinearGradientBrush mask }
+            || this.FindControl<Grid>("BackgroundLayer") is not { } layer)
+            return;
+        var h = layer.Bounds.Height;
+        if (h < 1) return;
+
+        const double pad = 49;
+        mask.StartPoint = new RelativePoint(0.5, (0.55 * (h + 2 * pad) - pad) / h, RelativeUnit.Relative);
+        mask.EndPoint = new RelativePoint(0.5, (h + pad) / h, RelativeUnit.Relative);
     }
 
     // Ручной драг окна вместо BeginMoveDrag: нативный move на окне без рамки
@@ -362,6 +449,7 @@ public partial class MainWindow : Window
         vm.ShowError = ShowError;
         vm.ShowInfo = ShowInfo;
         vm.ShowScreenshotToast = ShowScreenshotToast;
+        if (_opened) PushBackgroundViewport();
     }
 
     /// <summary>

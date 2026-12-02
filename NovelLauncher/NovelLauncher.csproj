@@ -15,6 +15,9 @@
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <DebugType>embedded</DebugType>
+    <!-- Код заранее скомпилирован в машинный: запуск в ~2.5 раза быстрее
+         и меньше нагрузки на CPU при старте (exe крупнее: ~160 МБ вместо ~107). -->
+    <PublishReadyToRun>true</PublishReadyToRun>
   </PropertyGroup>
 
   <!-- Нативный оверлей в publish-папку рядом с exe (publish-пайплайн

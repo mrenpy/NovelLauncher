@@ -21,8 +21,25 @@ public partial class ShotToastWindow : Window
     {
         InitializeComponent();
 
+        // Превью 88×50: декодируем скриншот под этот размер, а не целиком,
+        // и освобождаем вместе с окном.
         if (!string.IsNullOrEmpty(imagePath) && File.Exists(imagePath))
-            this.FindControl<Image>("PreviewImage")!.Source = new Bitmap(imagePath);
+        {
+            try
+            {
+                var preview = Helpers.ImageDecoder.LoadThumbnail(imagePath, 176, 100);
+                this.FindControl<Image>("PreviewImage")!.Source = preview;
+                Closed += (_, _) =>
+                {
+                    this.FindControl<Image>("PreviewImage")!.Source = null;
+                    Helpers.ImageDecoder.DisposeLater(preview);
+                };
+            }
+            catch
+            {
+                // Файл ещё пишется/битый — тост без превью.
+            }
+        }
 
         Transitions = new Transitions
         {

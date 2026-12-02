@@ -125,7 +125,7 @@
                                             VerticalAlignment="Center"
                                             ClipToBounds="True"
                                             Background="#FF22262E">
-                                        <Image Source="{Binding CoverPath, Converter={StaticResource ImagePath}, ConverterParameter=Logo}"
+                                        <Image Source="{Binding CoverPath, Converter={StaticResource ImagePath}, ConverterParameter=Logo:48x48}"
                                                Stretch="UniformToFill" />
                                     </Border>
                                     <StackPanel Grid.Column="1" Spacing="6"

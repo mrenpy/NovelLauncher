@@ -190,7 +190,7 @@
                                     <PathIcon Data="{x:Static h:IconPack.Image}"
                                               Width="22" Height="22"
                                               Foreground="#33FFFFFF" />
-                                    <Image Source="{Binding CoverPath, Converter={StaticResource ImagePath}}"
+                                    <Image Source="{Binding CoverPath, Converter={StaticResource ImagePath}, ConverterParameter=64x64}"
                                            Stretch="UniformToFill" />
                                 </Panel>
                             </Border>
@@ -391,7 +391,7 @@
                                                 <PathIcon Data="{x:Static h:IconPack.Image}"
                                                           Width="26" Height="26"
                                                           Foreground="#33FFFFFF" />
-                                                <Image Source="{Binding CoverPath, Converter={StaticResource ImagePath}}"
+                                                <Image Source="{Binding CoverPath, Converter={StaticResource ImagePath}, ConverterParameter=140x140}"
                                                        Stretch="UniformToFill" />
                                             </Panel>
                                         </Border>
@@ -433,7 +433,7 @@
                                                 <PathIcon Data="{x:Static h:IconPack.Image}"
                                                           Width="26" Height="26"
                                                           Foreground="#33FFFFFF" />
-                                                <Image Source="{Binding CardPath, Converter={StaticResource ImagePath}}"
+                                                <Image Source="{Binding CardPath, Converter={StaticResource ImagePath}, ConverterParameter=126x140}"
                                                        Stretch="UniformToFill" />
                                             </Panel>
                                         </Border>
@@ -476,7 +476,7 @@
                                                 <PathIcon Data="{x:Static h:IconPack.Image}"
                                                           Width="30" Height="30"
                                                           Foreground="#33FFFFFF" />
-                                                <Image Source="{Binding BackgroundPath, Converter={StaticResource ImagePath}}"
+                                                <Image Source="{Binding BackgroundPath, Converter={StaticResource ImagePath}, ConverterParameter=384x216}"
                                                        Stretch="UniformToFill" />
                                             </Panel>
                                         </Border>

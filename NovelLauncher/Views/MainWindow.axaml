@@ -81,15 +81,19 @@
 
     <Grid>
         <!-- Слой 1: фоновый арт. Второй копией с блюром + градиентной
-             маской — нижние края уходят в размытие. -->
-        <Grid>
-            <Image Source="{Binding SelectedGame.BackgroundPath, Converter={StaticResource ImagePath}}"
+             маской — нижние края уходят в размытие.
+             Обе картинки готовит MainViewModel в фоне: резкая — под размер
+             экрана, размытая — заранее (вместо живого BlurEffect Radius=48,
+             который пересчитывался на каждой перерисовке окна). Размытая копия
+             уже обрезана как UniformToFill, поэтому растягивается через Fill.
+             Точки градиента маски пересчитывает MainWindow.UpdateBlurMask:
+             у живого BlurEffect маска растягивалась на поля эффекта (±49 DIP). -->
+        <Grid x:Name="BackgroundLayer">
+            <Image Source="{Binding BackgroundImage}"
                    Stretch="UniformToFill" />
-            <Image Source="{Binding SelectedGame.BackgroundPath, Converter={StaticResource ImagePath}}"
-                   Stretch="UniformToFill">
-                <Image.Effect>
-                    <BlurEffect Radius="48" />
-                </Image.Effect>
+            <Image x:Name="BlurLayerImage"
+                   Source="{Binding BackgroundBlurImage}"
+                   Stretch="Fill">
                 <Image.OpacityMask>
                     <LinearGradientBrush StartPoint="50%,55%" EndPoint="50%,100%">
                         <GradientStop Color="Transparent" Offset="0" />
@@ -211,7 +215,8 @@
             <!-- Контентная зона: эталон 1440x780, масштабируется пропорционально.
                  Top/Center — свободное место остаётся снизу и по бокам
                  (там виден арт), контент никогда не «провисает» по вертикали. -->
-            <Viewbox Grid.Row="1" Stretch="Uniform" StretchDirection="Both"
+            <Viewbox x:Name="ContentViewbox"
+                     Grid.Row="1" Stretch="Uniform" StretchDirection="Both"
                      VerticalAlignment="Top" HorizontalAlignment="Center">
             <Grid Width="1440" Height="780" ColumnDefinitions="280,*">
 
@@ -404,7 +409,7 @@
                                         CornerRadius="4"
                                         Background="#1FFFFFFF"
                                         ClipToBounds="True">
-                                    <Image Source="{Binding CoverPath, Converter={StaticResource ImagePath}, ConverterParameter=Logo}"
+                                    <Image Source="{Binding CoverPath, Converter={StaticResource ImagePath}, ConverterParameter=Logo:32x32}"
                                            Stretch="UniformToFill" />
                                 </Border>
                                 <TextBlock Text="{Binding Title}"
@@ -625,25 +630,25 @@
                                 <ScrollViewer Name="ShotsScroll"
                                               HorizontalScrollBarVisibility="Hidden"
                                               VerticalScrollBarVisibility="Disabled">
-                                    <ItemsControl ItemsSource="{Binding ScreenshotPaths}">
+                                    <ItemsControl ItemsSource="{Binding Screenshots}">
                                         <ItemsControl.ItemsPanel>
                                             <ItemsPanelTemplate>
                                                 <StackPanel Orientation="Horizontal" Spacing="10" />
                                             </ItemsPanelTemplate>
                                         </ItemsControl.ItemsPanel>
                                         <ItemsControl.ItemTemplate>
-                                            <DataTemplate x:DataType="x:String">
+                                            <DataTemplate x:DataType="vm:ScreenshotItem">
                                                 <Grid>
                                                     <Button Classes="ghost" Padding="0"
                                                             ToolTip.Tip="Открыть скриншот"
                                                             Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).OpenScreenshotCommand}"
-                                                            CommandParameter="{Binding}">
+                                                            CommandParameter="{Binding Path}">
                                                         <Border Width="240" Height="135"
                                                                 CornerRadius="6"
                                                                 ClipToBounds="True"
                                                                 Background="#22FFFFFF">
                                                             <Image Stretch="UniformToFill"
-                                                                   Source="{Binding Converter={StaticResource ImagePath}}" />
+                                                                   Source="{Binding Thumbnail}" />
                                                         </Border>
                                                     </Button>
                                                     <Button Classes="shotdel" ZIndex="2"
@@ -652,7 +657,7 @@
                                                             Margin="6"
                                                             ToolTip.Tip="Удалить скриншот"
                                                             Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).DeleteScreenshotCommand}"
-                                                            CommandParameter="{Binding}">
+                                                            CommandParameter="{Binding Path}">
                                                         <PathIcon Data="{x:Static h:IconPack.Close}"
                                                                   Width="8" Height="8" />
                                                     </Button>
@@ -717,7 +722,7 @@
                                                                   HorizontalAlignment="Center"
                                                                   VerticalAlignment="Center" />
                                                         <Image Stretch="UniformToFill"
-                                                               Source="{Binding EffectiveCardPath, Converter={StaticResource ImagePath}, ConverterParameter=Logo}" />
+                                                               Source="{Binding EffectiveCardPath, Converter={StaticResource ImagePath}, ConverterParameter=Logo:99x110}" />
                                                     </Grid>
                                                 </Border>
                                                 <TextBlock Text="{Binding Title}"

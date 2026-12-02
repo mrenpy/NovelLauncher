@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO;
 using Avalonia.Data.Converters;
@@ -9,19 +8,29 @@ using NovelLauncher.Helpers;
 namespace NovelLauncher.Converters;
 
 /// <summary>
-/// Имя файла из БД (cover_123.jpg) -> Bitmap из папки Images.
-/// Абсолютные пути тоже принимает (на случай старых записей).
+/// Имя файла из БД (cover_123.jpg) -> миниатюра из папки Images.
+/// Абсолютные пути тоже принимает (на случай старых записей и превью в редакторе).
+///
+/// ConverterParameter — размер рамки показа в DIP разметки: "32x32", "Logo:99x110".
+/// Картинка декодируется под эту рамку с учётом текущего масштаба экрана
+/// (ThumbnailCache.DisplayScale: DPI × Viewbox), а не в исходном разрешении,
+/// и кладётся в ThumbnailCache.Ui с лимитом по памяти.
+/// Префикс "Logo" — при отсутствии картинки вернуть иконку лаунчера.
+///
+/// Только для небольших картинок: фон главного окна и скриншоты
+/// грузятся во ViewModel асинхронно.
 /// </summary>
 public class ImagePathConverter : IValueConverter
 {
-    private static readonly ConcurrentDictionary<string, Bitmap> Cache = new();
+    /// <summary>Рамка по умолчанию, если параметр не задан.</summary>
+    private const int DefaultBox = 256;
 
-    /// <summary>Иконка лаунчера — фолбэк для игр без своей обложки (ConverterParameter="Logo").</summary>
+    /// <summary>Иконка лаунчера — фолбэк для игр без своей обложки (параметр с "Logo").</summary>
     private static readonly Lazy<Bitmap?> LogoBitmap = new(LoadLogoBitmap);
 
     public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
-        var useLogo = parameter as string == "Logo";
+        ParseParameter(parameter as string, out var useLogo, out var boxW, out var boxH);
 
         if (value is string path && !string.IsNullOrWhiteSpace(path))
         {
@@ -33,7 +42,8 @@ public class ImagePathConverter : IValueConverter
             {
                 try
                 {
-                    return Cache.GetOrAdd(fullPath, static p => LoadBitmap(p));
+                    var bitmap = ThumbnailCache.Ui.GetOrLoad(fullPath, boxW, boxH);
+                    if (bitmap is not null) return bitmap;
                 }
                 catch
                 {
@@ -45,6 +55,28 @@ public class ImagePathConverter : IValueConverter
         return useLogo ? LogoBitmap.Value : null;
     }
 
+    /// <summary>
+    /// "Logo:32x32" -> useLogo=true и рамка 32×32 DIP в пикселях при текущем масштабе.
+    /// Пустой/"Logo" -> рамка по умолчанию.
+    /// </summary>
+    private static void ParseParameter(string? parameter, out bool useLogo, out int boxW, out int boxH)
+    {
+        var p = parameter ?? string.Empty;
+        useLogo = p.StartsWith("Logo", StringComparison.Ordinal);
+        if (useLogo)
+            p = p.Length > 4 && p[4] == ':' ? p[5..] : string.Empty;
+
+        boxW = boxH = DefaultBox;
+        var parts = p.Split('x', StringSplitOptions.TrimEntries);
+        if (parts.Length == 2
+            && double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var w)
+            && double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var h)
+            && w > 0 && h > 0)
+        {
+            (boxW, boxH) = ThumbnailCache.PixelBox(w, h);
+        }
+    }
+
     /// <summary>Достаёт встроенный Assets\logo.ico (геймпад) и декодирует в Bitmap.</summary>
     private static Bitmap? LoadLogoBitmap()
     {
@@ -53,49 +85,13 @@ public class ImagePathConverter : IValueConverter
             using var stream = Avalonia.Platform.AssetLoader.Open(
                 new Uri("avares://NovelLauncher/Assets/logo.ico"));
             if (OperatingSystem.IsWindows())
-                return IcoStreamToBitmap(stream);
+                return ImageDecoder.IcoStreamToBitmap(stream);
             return new Bitmap(stream);
         }
         catch
         {
             return null;
         }
-    }
-
-    /// <summary>Загружает картинку; .ico Skia не читает — декодируем через GDI.</summary>
-    private static Bitmap LoadBitmap(string path)
-    {
-        if (!path.EndsWith(".ico", StringComparison.OrdinalIgnoreCase))
-            return new Bitmap(path);
-
-        if (OperatingSystem.IsWindows())
-            return LoadIcoWindows(path);
-
-        return new Bitmap(path);
-    }
-
-    /// <summary>.ico из потока -> PNG в памяти -> Avalonia Bitmap (только Windows).</summary>
-    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private static Bitmap IcoStreamToBitmap(Stream stream)
-    {
-        using var icon = new System.Drawing.Icon(stream, 256, 256);
-        using var bmp = icon.ToBitmap();
-        var ms = new MemoryStream();
-        bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
-        ms.Position = 0;
-        return new Bitmap(ms);
-    }
-
-    /// <summary>.ico -> PNG в памяти -> Avalonia Bitmap (только Windows).</summary>
-    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private static Bitmap LoadIcoWindows(string path)
-    {
-        using var icon = new System.Drawing.Icon(path, new System.Drawing.Size(256, 256));
-        using var bmp = icon.ToBitmap();
-        var ms = new MemoryStream();
-        bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
-        ms.Position = 0;
-        return new Bitmap(ms);
     }
 
     public object? ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
