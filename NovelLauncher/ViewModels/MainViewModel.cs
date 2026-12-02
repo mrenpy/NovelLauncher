@@ -944,9 +944,12 @@ public partial class MainViewModel : ViewModelBase
     /// - раз в минуту пишет чекпоинт в БД — краш лаунчера теряет максимум минуту;
     /// - при завершении процесса пишет финальное время и LastPlayed.
     /// </summary>
-    private async Task RunSessionAsync(Game game, Process process)
+    private async Task RunSessionAsync(Game game, Process process, bool attached = false,
+        DateTime? countFrom = null)
     {
-        var startedAt = DateTime.Now;
+        // После перезапуска лаунчера считаем с момента, когда прежний экземпляр
+        // записал время (секунды передачи тоже засчитываются).
+        var startedAt = countFrom is { } from && from <= DateTime.Now ? from : DateTime.Now;
         var baseline = game.PlayTimeSeconds;
         var tracker = new SuspendTracker();
 
@@ -958,7 +961,11 @@ public partial class MainViewModel : ViewModelBase
         }
         _runningProcesses[game.Id] = process;
         ScreenshotService.Track(process.Id, game.Id, game.Title);
-        OverlayService.InjectAsync(process.Id); // инъекционный оверлей — best-effort
+        // После перезапуска оверлей обычно уже в игре — просто снова с ним говорим.
+        // Не нашли (перезапуск пришёлся на саму инъекцию) — внедряем заново:
+        // повторная загрузка той же DLL безвредна.
+        if (!attached || !OverlayService.Reattach(process.Id))
+            OverlayService.InjectAsync(process.Id); // инъекционный оверлей — best-effort
 
         // Секунды «наиграно» без времени, проведённого системой в сне.
         int Elapsed()
@@ -966,6 +973,7 @@ public partial class MainViewModel : ViewModelBase
             var now = DateTime.Now;
             return Math.Max(0, (int)(now - startedAt - tracker.SuspendedSoFar(now)).TotalSeconds);
         }
+        _sessionClocks[game.Id] = () => baseline + Elapsed();
 
         try
         {
@@ -991,6 +999,7 @@ public partial class MainViewModel : ViewModelBase
         {
             if (OperatingSystem.IsWindows() && handler is not null)
                 SystemEvents.PowerModeChanged -= handler;
+            _sessionClocks.Remove(game.Id);
             _runningProcesses.Remove(game.Id);
             ScreenshotService.Untrack(process.Id);
             OverlayService.Untrack(process.Id);
@@ -998,6 +1007,111 @@ public partial class MainViewModel : ViewModelBase
             UpdateRunningState();
             OnPropertyChanged(nameof(SelectedGame));
             NotifySelectedStats();
+        }
+    }
+
+    /// <summary>Текущее наигранное время (секунды) каждой идущей сессии — для записи перед перезапуском.</summary>
+    private readonly Dictionary<int, Func<int>> _sessionClocks = new();
+
+    /// <summary>
+    /// Перед перезапуском лаунчера (сбой отрисовки): записать наигранное время
+    /// идущих игр в БД и вернуть их, чтобы новый экземпляр продолжил учёт.
+    /// Игры не закрываются.
+    /// </summary>
+    public async Task<List<AttachedGame>> CheckpointForRestartAsync()
+    {
+        var result = new List<AttachedGame>();
+        foreach (var (gameId, process) in _runningProcesses.ToList())
+        {
+            try
+            {
+                if (process.HasExited) continue;
+            }
+            catch
+            {
+                continue;
+            }
+
+            var game = _allGames.FirstOrDefault(g => g.Id == gameId);
+            if (game is null) continue;
+
+            if (_sessionClocks.TryGetValue(gameId, out var clock))
+                game.PlayTimeSeconds = clock();
+            var savedAt = DateTime.UtcNow;
+            try { await SaveGameAsync(game); }
+            catch { /* в худшем случае потеряется время с последнего ежеминутного чекпоинта */ }
+            AppLog.Info($"Перед перезапуском: «{game.Title}» (PID {process.Id}) — записано {game.PlayTimeSeconds} с.");
+
+            result.Add(new AttachedGame(process.Id, gameId, savedAt));
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// После перезапуска: продолжить учёт игр, запущенных прежним экземпляром.
+    /// Базой служит время, записанное перед перезапуском. Игра, закрывшаяся
+    /// как раз во время перезапуска, получает отметку «последний запуск».
+    /// </summary>
+    public async Task AttachRunningGamesAsync(IEnumerable<AttachedGame> games)
+    {
+        foreach (var attached in games)
+        {
+            var game = _allGames.FirstOrDefault(g => g.Id == attached.GameId);
+            if (game is null || _runningGameIds.Contains(game.Id)) continue;
+
+            Process? process = null;
+            try
+            {
+                process = Process.GetProcessById(attached.ProcessId);
+                // PID мог достаться другому процессу, если игра успела закрыться:
+                // игра должна была стартовать раньше, чем случился перезапуск.
+                if (process.HasExited
+                    || (StartupOptions.Current.RecoveredAtUtc is { } restartedAt
+                        && process.StartTime.ToUniversalTime() > restartedAt))
+                {
+                    process.Dispose();
+                    process = null;
+                }
+            }
+            catch
+            {
+                process?.Dispose();
+                process = null; // игры уже нет
+            }
+
+            if (process is null)
+            {
+                // Закрылась, пока лаунчер перезапускался: время уже записано прежним
+                // экземпляром, осталось отметить последний запуск.
+                game.LastPlayed = DateTime.Now;
+                try { await SaveGameAsync(game); }
+                catch { /* не критично */ }
+                continue;
+            }
+
+            _runningGameIds.Add(game.Id);
+            UpdateRunningState();
+            AppLog.Info($"После перезапуска: продолжаю учёт «{game.Title}» (PID {process.Id}) с {game.PlayTimeSeconds} с, " +
+                        $"отсчёт с {attached.CheckpointUtc?.ToLocalTime():HH:mm:ss}.");
+            _ = TrackAttachedGameAsync(game, process, attached.CheckpointUtc?.ToLocalTime());
+        }
+    }
+
+    private async Task TrackAttachedGameAsync(Game game, Process process, DateTime? countFrom)
+    {
+        var session = RunSessionAsync(game, process, attached: true, countFrom);
+        _runningSessions[game.Id] = session;
+        try
+        {
+            await session;
+        }
+        catch
+        {
+            // Запись времени не удалась — как и при обычной сессии, лаунчер не падает.
+        }
+        finally
+        {
+            _runningSessions.Remove(game.Id);
         }
     }
 

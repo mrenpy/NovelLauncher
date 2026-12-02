@@ -45,6 +45,34 @@ public static class OverlayService
 
     public static void Untrack(int pid) => _active.TryRemove(pid, out _);
 
+    /// <summary>
+    /// Лаунчер перезапустился, а игра продолжает работать: оверлей уже сидит
+    /// в её процессе. Если его pipe на месте — снова считаем оверлей активным
+    /// (повторная инъекция не нужна).
+    /// </summary>
+    /// <returns>true — pipe оверлея найден, оверлей снова активен.</returns>
+    public static bool Reattach(int pid)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            var name = $"NL.OVL.{pid}";
+            foreach (var pipe in Directory.EnumerateFiles(@"\\.\pipe\"))
+            {
+                if (Path.GetFileName(pipe).Equals(name, StringComparison.OrdinalIgnoreCase))
+                {
+                    _active[pid] = 1;
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+            // Не получилось перечислить pipe — считаем, что оверлея нет.
+        }
+        return false;
+    }
+
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static void InjectInternal(int pid)
     {

@@ -60,8 +60,24 @@ public partial class MainWindow : Window
                     maxIconRestore.IsVisible = WindowState == WindowState.Maximized;
                 if (grips is not null)
                     grips.IsHitTestVisible = WindowState != WindowState.Maximized;
+
+                // Окно, впервые показанное свёрнутым (после перезапуска), Windows
+                // разворачивает из панели задач в «обычное» — возвращаем как было.
+                if (_maximizeOnFirstRestore
+                    && e.GetOldValue<WindowState>() == WindowState.Minimized
+                    && WindowState == WindowState.Normal)
+                {
+                    _maximizeOnFirstRestore = false;
+                    WindowState = WindowState.Maximized;
+                    return;
+                }
+                if (WindowState != WindowState.Minimized)
+                    _lastShownState = WindowState;
             }
         };
+        // Положение и размер обычного окна — чтобы вернуть их после перезапуска.
+        PositionChanged += (_, _) => RememberNormalBounds();
+        SizeChanged += (_, _) => RememberNormalBounds();
         // Стартовое состояние — окно открывается развёрнутым.
         if (maxIconBox is not null) maxIconBox.IsVisible = WindowState != WindowState.Maximized;
         if (maxIconRestore is not null) maxIconRestore.IsVisible = WindowState == WindowState.Maximized;
@@ -304,16 +320,114 @@ public partial class MainWindow : Window
     /// <summary>Меню «Файл → Выход» — реальный выход с подтверждением.</summary>
     private void OnRealExitClicked(object? sender, RoutedEventArgs e) => RequestRealExit();
 
+    /// <summary>Каким окно было до сворачивания — в такое и возвращаем.</summary>
+    private WindowState _lastShownState = WindowState.Maximized;
+
     /// <summary>Показать окно обратно из трея.</summary>
     public void RestoreFromTray()
     {
         Show();
         if (WindowState == WindowState.Minimized)
-            WindowState = WindowState.Normal;
+            WindowState = _lastShownState;
         Activate();
         Topmost = true; // трей-клик: вытаскиваем поверх чужих окон
         Topmost = false;
         Focus();
+    }
+
+    /// <summary>Состояние окна сейчас — чтобы после перезапуска вернуть его таким же.</summary>
+    public Helpers.StartWindowState CurrentStartState =>
+        !IsVisible ? Helpers.StartWindowState.Hidden
+        : WindowState switch
+        {
+            WindowState.Minimized => Helpers.StartWindowState.Minimized,
+            WindowState.Maximized => Helpers.StartWindowState.Maximized,
+            _ => Helpers.StartWindowState.Normal,
+        };
+
+    /// <summary>Каким окно вернётся из свёрнутого/трея — для перезапуска.</summary>
+    public Helpers.StartWindowState RestoreState =>
+        _lastShownState == WindowState.Normal ? Helpers.StartWindowState.Normal : Helpers.StartWindowState.Maximized;
+
+    /// <summary>Положение и размер окна в обычном состоянии (последние известные).</summary>
+    public Helpers.WindowBounds? NormalBounds => _normalBounds;
+
+    private Helpers.WindowBounds? _normalBounds;
+    private bool _maximizeOnFirstRestore;
+
+    private void RememberNormalBounds()
+    {
+        if (IsVisible && WindowState == WindowState.Normal && Width > 0 && Height > 0
+            && !double.IsNaN(Width) && !double.IsNaN(Height))
+            _normalBounds = new Helpers.WindowBounds(Position.X, Position.Y, Width, Height);
+    }
+
+    /// <summary>
+    /// Применить стартовое состояние после перезапуска из-за сбоя отрисовки.
+    /// Вызывать до показа окна. Окно появляется без активации — не выдёргивает
+    /// из игры, которая могла идти поверх лаунчера. «В трее» — показывается
+    /// свёрнутым и сразу прячется.
+    /// </summary>
+    public void ApplyStartState(Helpers.StartupOptions options)
+    {
+        if (options.RecoveredFromPid is null) return; // обычный запуск — как в разметке
+
+        ShowActivated = false;
+        Opened += RestoreActivationOnFirstOpen;
+
+        if (options.NormalBounds is { } b)
+        {
+            Width = Math.Max(MinWidth, b.Width);
+            Height = Math.Max(MinHeight, b.Height);
+            Position = new PixelPoint(b.X, b.Y);
+            _normalBounds = b;
+        }
+
+        var restore = options.RestoreTo == Helpers.StartWindowState.Normal
+            ? WindowState.Normal
+            : WindowState.Maximized;
+        switch (options.Window)
+        {
+            case Helpers.StartWindowState.Hidden:
+                WindowState = WindowState.Minimized;
+                _lastShownState = restore;
+                Opened += HideOnFirstOpen;
+                break;
+            case Helpers.StartWindowState.Minimized:
+                WindowState = WindowState.Minimized;
+                _lastShownState = restore;
+                _maximizeOnFirstRestore = restore == WindowState.Maximized;
+                break;
+            case Helpers.StartWindowState.Normal:
+                WindowState = WindowState.Normal;
+                _lastShownState = WindowState.Normal;
+                break;
+            default:
+                WindowState = WindowState.Maximized;
+                break;
+        }
+    }
+
+    private void RestoreActivationOnFirstOpen(object? sender, EventArgs e)
+    {
+        Opened -= RestoreActivationOnFirstOpen;
+        ShowActivated = true; // дальше — как обычно: «Открыть» из трея поднимает окно
+    }
+
+    private void HideOnFirstOpen(object? sender, EventArgs e)
+    {
+        Opened -= HideOnFirstOpen;
+        Hide();
+    }
+
+    /// <summary>
+    /// Выход ради перезапуска (сбой отрисовки): без вопроса про запущенные игры —
+    /// игры не закрываются, новый экземпляр продолжит их учёт.
+    /// </summary>
+    public void PrepareExitForRestart()
+    {
+        _realExit = true;
+        _exitConfirmed = true;
     }
 
     /// <summary>Реальный выход (меню трея «Выход» или «Файл → Выход»).</summary>

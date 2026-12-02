@@ -14,4 +14,10 @@ public static class SettingKeys
 {
     /// <summary>Глобальный путь к renpy.exe (RenPy SDK).</summary>
     public const string RenPySdkPath = "RenPySdkPath";
+
+    /// <summary>Способ отрисовки интерфейса: "Gpu" (по умолчанию) или "Software".</summary>
+    public const string RenderMode = "RenderMode";
+
+    public const string RenderModeGpu = "Gpu";
+    public const string RenderModeSoftware = "Software";
 }

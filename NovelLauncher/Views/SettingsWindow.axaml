@@ -58,6 +58,17 @@
                        TextWrapping="Wrap" />
         </StackPanel>
 
+        <StackPanel Spacing="6">
+            <TextBlock Classes="label" Text="Отрисовка интерфейса" />
+            <CheckBox IsChecked="{Binding SoftwareRendering}"
+                      Content="Рисовать процессором, без видеокарты"
+                      FontSize="13" />
+            <TextBlock Classes="label" TextWrapping="Wrap">
+                <Run Text="{Binding CurrentRenderingText, Mode=OneWay}" />
+                <Run Text="Включите, если после сна ноутбука лаунчер грузит процессор. Меньше памяти, но смена игр чуть медленнее. Применяется после перезапуска лаунчера." />
+            </TextBlock>
+        </StackPanel>
+
         <StackPanel Orientation="Horizontal"
                     HorizontalAlignment="Right"
                     Spacing="10"

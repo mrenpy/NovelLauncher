@@ -21,11 +21,22 @@ public partial class SettingsViewModel : ViewModelBase
     [ObservableProperty]
     private string _renPySdkPath = string.Empty;
 
+    /// <summary>Рисовать интерфейс процессором, без видеокарты (применяется после перезапуска).</summary>
+    [ObservableProperty]
+    private bool _softwareRendering;
+
+    /// <summary>Как интерфейс рисуется в этом запуске — подсказка под галочкой.</summary>
+    public string CurrentRenderingText => StartupOptions.Current.SoftwareRendering
+        ? "Сейчас: процессор."
+        : "Сейчас: видеокарта.";
+
     public SettingsViewModel()
     {
         using var db = new LauncherDbContext();
         var stored = db.AppSettings.Find(SettingKeys.RenPySdkPath)?.Value;
         RenPySdkPath = PathHelper.ToAbsolute(stored);
+        SoftwareRendering = string.Equals(db.AppSettings.Find(SettingKeys.RenderMode)?.Value,
+            SettingKeys.RenderModeSoftware, StringComparison.OrdinalIgnoreCase);
     }
 
     [RelayCommand]
@@ -50,18 +61,21 @@ public partial class SettingsViewModel : ViewModelBase
         var valueToStore = PathHelper.ToRelative(RenPySdkPath);
 
         using var db = new LauncherDbContext();
-        var setting = db.AppSettings.Find(SettingKeys.RenPySdkPath);
-        if (setting is null)
-        {
-            db.AppSettings.Add(new AppSetting { Key = SettingKeys.RenPySdkPath, Value = valueToStore });
-        }
-        else
-        {
-            setting.Value = valueToStore;
-        }
+        Upsert(db, SettingKeys.RenPySdkPath, valueToStore);
+        Upsert(db, SettingKeys.RenderMode,
+            SoftwareRendering ? SettingKeys.RenderModeSoftware : SettingKeys.RenderModeGpu);
         db.SaveChanges();
 
         CloseRequested?.Invoke(this, true);
+    }
+
+    private static void Upsert(LauncherDbContext db, string key, string value)
+    {
+        var setting = db.AppSettings.Find(key);
+        if (setting is null)
+            db.AppSettings.Add(new AppSetting { Key = key, Value = value });
+        else
+            setting.Value = value;
     }
 
     [RelayCommand]
