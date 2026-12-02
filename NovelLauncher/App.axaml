@@ -14,18 +14,144 @@
         <conv:DevStatusTextConverter x:Key="DevStatusText" />
         <conv:RatingDotFillConverter x:Key="RatingDotFill" />
         <conv:EngineTextConverter x:Key="EngineText" />
+
+        <!-- ===== Токены дизайна (общие для всех окон) ===== -->
+        <!-- Зелёный акцент -->
+        <SolidColorBrush x:Key="AccentBrush" Color="#FF5E9E2F" />
+        <SolidColorBrush x:Key="AccentHoverBrush" Color="#FF67AD34" />
+        <SolidColorBrush x:Key="AccentPressedBrush" Color="#FF4A7A24" />
+        <SolidColorBrush x:Key="AccentSoftBrush" Color="#335E9E2F" />
+        <SolidColorBrush x:Key="AccentTextBrush" Color="#FF9BD46A" />
+        <!-- Опасное действие / предупреждение -->
+        <SolidColorBrush x:Key="DangerBrush" Color="#FFA33B3B" />
+        <SolidColorBrush x:Key="DangerHoverBrush" Color="#FFC44949" />
+        <SolidColorBrush x:Key="DangerPressedBrush" Color="#FF7E2E2E" />
+        <SolidColorBrush x:Key="DangerTextBrush" Color="#FFFF8A80" />
+        <SolidColorBrush x:Key="AmberBrush" Color="#FFE0A33A" />
+        <!-- Поверхности -->
+        <SolidColorBrush x:Key="BgApp" Color="#FF0B0E13" />
+        <SolidColorBrush x:Key="BgChrome" Color="#FF101318" />
+        <SolidColorBrush x:Key="BgWindow" Color="#FF14171C" />
+        <SolidColorBrush x:Key="BgCard" Color="#FF1B1F26" />
+        <SolidColorBrush x:Key="BgWell" Color="#FF22262E" />
+        <SolidColorBrush x:Key="BgPopup" Color="#FF161A21" />
+        <SolidColorBrush x:Key="GlassBrush" Color="#40000000" />
+        <!-- Текст (белый с альфой) -->
+        <SolidColorBrush x:Key="TextPrimary" Color="#F2FFFFFF" />
+        <SolidColorBrush x:Key="TextBody" Color="#E6FFFFFF" />
+        <SolidColorBrush x:Key="TextSecondary" Color="#B3FFFFFF" />
+        <SolidColorBrush x:Key="TextTertiary" Color="#99FFFFFF" />
+        <SolidColorBrush x:Key="TextMuted" Color="#66FFFFFF" />
+        <!-- Заливки состояний -->
+        <SolidColorBrush x:Key="FillPressed" Color="#0DFFFFFF" />
+        <SolidColorBrush x:Key="FillHover" Color="#14FFFFFF" />
+        <SolidColorBrush x:Key="FillHoverStrong" Color="#1FFFFFFF" />
+        <SolidColorBrush x:Key="FillSelected" Color="#30FFFFFF" />
+        <SolidColorBrush x:Key="FillSelectedHover" Color="#3DFFFFFF" />
+        <SolidColorBrush x:Key="FillChip" Color="#40FFFFFF" />
+        <!-- Обводки -->
+        <SolidColorBrush x:Key="StrokeHairline" Color="#14FFFFFF" />
+        <SolidColorBrush x:Key="StrokeGlass" Color="#1AFFFFFF" />
+        <SolidColorBrush x:Key="StrokeFrame" Color="#2EFFFFFF" />
+        <SolidColorBrush x:Key="StrokeControl" Color="#33FFFFFF" />
+        <SolidColorBrush x:Key="StrokeControlHover" Color="#66FFFFFF" />
+        <!-- Радиусы -->
+        <CornerRadius x:Key="RadiusS">4</CornerRadius>
+        <CornerRadius x:Key="RadiusM">6</CornerRadius>
+        <CornerRadius x:Key="RadiusL">8</CornerRadius>
+        <CornerRadius x:Key="RadiusXL">10</CornerRadius>
+        <CornerRadius x:Key="RadiusPill">12</CornerRadius>
+
+        <!-- ===== Fluent: акцент закреплён на зелёном (не системный оранжевый) ===== -->
+        <Color x:Key="SystemAccentColor">#FF5E9E2F</Color>
+        <Color x:Key="SystemAccentColorLight1">#FF67AD34</Color>
+        <Color x:Key="SystemAccentColorLight2">#FF86C255</Color>
+        <Color x:Key="SystemAccentColorLight3">#FFA6D57E</Color>
+        <Color x:Key="SystemAccentColorDark1">#FF4A7A24</Color>
+        <Color x:Key="SystemAccentColorDark2">#FF3A611C</Color>
+        <Color x:Key="SystemAccentColorDark3">#FF2B4815</Color>
+        <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundChecked" Color="White" />
+        <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" Color="White" />
+        <SolidColorBrush x:Key="TextControlSelectionHighlightColor" Color="#8C5E9E2F" />
+
+        <!-- Fluent: обычные (вторичные) кнопки полупрозрачные -->
+        <SolidColorBrush x:Key="ButtonBackground" Color="#1AFFFFFF" />
+        <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#29FFFFFF" />
+        <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#14FFFFFF" />
+        <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#0DFFFFFF" />
+        <SolidColorBrush x:Key="ButtonBorderBrush" Color="#1FFFFFFF" />
+        <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#33FFFFFF" />
+        <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#1FFFFFFF" />
+        <SolidColorBrush x:Key="ButtonForeground" Color="#E6FFFFFF" />
+        <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="White" />
+        <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#66FFFFFF" />
+
+        <!-- Fluent: поля ввода, ComboBox, CheckBox -->
+        <SolidColorBrush x:Key="TextControlBackground" Color="#FF101318" />
+        <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="#FF101318" />
+        <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="#FF101318" />
+        <SolidColorBrush x:Key="TextControlBorderBrush" Color="#33FFFFFF" />
+        <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#66FFFFFF" />
+        <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#FF5E9E2F" />
+        <SolidColorBrush x:Key="ComboBoxBackground" Color="#FF101318" />
+        <SolidColorBrush x:Key="ComboBoxBackgroundPointerOver" Color="#FF161A21" />
+        <SolidColorBrush x:Key="ComboBoxBorderBrush" Color="#33FFFFFF" />
+        <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="#66FFFFFF" />
+        <SolidColorBrush x:Key="ComboBoxBackgroundUnfocused" Color="#FF101318" />
+        <SolidColorBrush x:Key="ComboBoxBackgroundBorderBrushFocused" Color="#FF5E9E2F" />
+        <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeUnchecked" Color="#66FFFFFF" />
+        <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeUncheckedPointerOver" Color="#B3FFFFFF" />
+
+        <!-- Fluent: всплывающие окна — одна непрозрачная тёмная поверхность -->
+        <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#FF161A21" />
+        <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#2EFFFFFF" />
+        <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPointerOver" Color="#1FFFFFFF" />
+        <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPressed" Color="#14FFFFFF" />
+        <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="#FF161A21" />
+        <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="#2EFFFFFF" />
+        <SolidColorBrush x:Key="ComboBoxItemBackgroundPointerOver" Color="#1FFFFFFF" />
+        <SolidColorBrush x:Key="ComboBoxItemBackgroundSelected" Color="#30FFFFFF" />
+        <SolidColorBrush x:Key="ComboBoxItemBackgroundSelectedPointerOver" Color="#3DFFFFFF" />
+        <SolidColorBrush x:Key="ComboBoxItemBackgroundSelectedPressed" Color="#30FFFFFF" />
+        <SolidColorBrush x:Key="ComboBoxItemForegroundSelected" Color="White" />
+        <SolidColorBrush x:Key="ComboBoxItemForegroundSelectedPointerOver" Color="White" />
+        <SolidColorBrush x:Key="AutoCompleteBoxSuggestionsListBackground" Color="#FF161A21" />
+        <SolidColorBrush x:Key="AutoCompleteBoxSuggestionsListBorderBrush" Color="#2EFFFFFF" />
+        <SolidColorBrush x:Key="ToolTipBackground" Color="#FF161A21" />
+        <SolidColorBrush x:Key="ToolTipBorderBrush" Color="#2EFFFFFF" />
+        <SolidColorBrush x:Key="ToolTipForeground" Color="#E6FFFFFF" />
+
+        <!-- Fluent: уведомления (тосты) в семействе тёмных всплывающих окон -->
+        <SolidColorBrush x:Key="NotificationCardBackgroundBrush" Color="#FF161A21" />
+        <SolidColorBrush x:Key="NotificationCardForegroundBrush" Color="#E6FFFFFF" />
+        <SolidColorBrush x:Key="NotificationCardErrorBackgroundBrush" Color="#FFA33B3B" />
+        <SolidColorBrush x:Key="NotificationCardInformationBackgroundBrush" Color="#FF5E9E2F" />
+        <SolidColorBrush x:Key="NotificationCardSuccessBackgroundBrush" Color="#FF5E9E2F" />
+        <SolidColorBrush x:Key="NotificationCardWarningBackgroundBrush" Color="#FFE0A33A" />
     </Application.Resources>
 
     <Application.Styles>
-        <FluentTheme />
+        <FluentTheme>
+            <FluentTheme.Palettes>
+                <ColorPaletteResources x:Key="Dark" Accent="#FF5E9E2F" />
+            </FluentTheme.Palettes>
+        </FluentTheme>
+
+        <!--
+            Порядок важен: у стилей Avalonia нет специфичности, при равном приоритете
+            побеждает объявленный позже. Базовый стиль шаблонной части идёт перед его
+            :pointerover / :pressed / :disabled, а стили Button.ghost.<класс> — после
+            всех Button.ghost:*.
+        -->
 
         <!-- Кнопка PLAY в стиле Steam -->
         <Style Selector="Button.play">
-            <Setter Property="Background" Value="#5E9E2F" />
+            <Setter Property="Background" Value="{StaticResource AccentBrush}" />
             <Setter Property="Foreground" Value="White" />
             <Setter Property="FontWeight" Value="Bold" />
             <Setter Property="FontSize" Value="15" />
-            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="CornerRadius" Value="{StaticResource RadiusS}" />
+            <Setter Property="BorderThickness" Value="0" />
             <Setter Property="MinWidth" Value="130" />
             <Setter Property="MinHeight" Value="40" />
             <Setter Property="Padding" Value="16,0" />
@@ -33,22 +159,37 @@
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
-        <Style Selector="Button.play:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="#6FBF38" />
+        <Style Selector="Button.play:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource AccentHoverBrush}" />
+            <Setter Property="Foreground" Value="White" />
         </Style>
-        <Style Selector="Button.play:pressed /template/ ContentPresenter">
-            <Setter Property="Background" Value="#4A7A24" />
+        <Style Selector="Button.play:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource AccentPressedBrush}" />
+            <Setter Property="Foreground" Value="White" />
         </Style>
-        <Style Selector="Button.play:disabled">
-            <Setter Property="Opacity" Value="0.6" />
+        <!-- «ИГРАТЬ» недоступна: два разных вида вместо одного блёклого.
+             Игра не установлена — нейтральная плашка; уже запущена — зелёный контур. -->
+        <Style Selector="Button.play:disabled /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource BgWell}" />
+            <Setter Property="BorderBrush" Value="{StaticResource StrokeControl}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Foreground" Value="{StaticResource TextTertiary}" />
+        </Style>
+        <Style Selector="Button.play.running:disabled /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource AccentSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
         </Style>
 
-        <!-- Акцентная кнопка (Сохранить в диалогах) -->
+        <!-- Акцентная кнопка (Сохранить / Скачать в диалогах) -->
         <Style Selector="Button.accent">
-            <Setter Property="Background" Value="#5E9E2F" />
+            <Setter Property="Background" Value="{StaticResource AccentBrush}" />
             <Setter Property="Foreground" Value="White" />
             <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="CornerRadius" Value="{StaticResource RadiusS}" />
+            <Setter Property="BorderThickness" Value="0" />
             <Setter Property="MinWidth" Value="110" />
             <Setter Property="MinHeight" Value="34" />
             <Setter Property="Padding" Value="16,0" />
@@ -56,14 +197,24 @@
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
-        <Style Selector="Button.accent:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="#6FBF38" />
+        <!-- Перебивает собственный стиль Fluent «.accent» (иначе — системный оранжевый) -->
+        <Style Selector="Button.accent /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="BorderBrush" Value="Transparent" />
         </Style>
-        <Style Selector="Button.accent:pressed /template/ ContentPresenter">
-            <Setter Property="Background" Value="#4A7A24" />
+        <Style Selector="Button.accent:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource AccentHoverBrush}" />
+            <Setter Property="Foreground" Value="White" />
         </Style>
-        <Style Selector="Button.accent:disabled">
-            <Setter Property="Opacity" Value="0.5" />
+        <Style Selector="Button.accent:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource AccentPressedBrush}" />
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+        <Style Selector="Button.accent:disabled /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource AccentSoftBrush}" />
+            <Setter Property="Foreground" Value="#80FFFFFF" />
+            <Setter Property="BorderBrush" Value="Transparent" />
         </Style>
 
         <!-- «Призрачные» кнопки (+ в поиске, крестик на чипе, Отмена) -->
@@ -78,16 +229,103 @@
         <Style Selector="Button.ghost:pointerover">
             <Setter Property="Foreground" Value="White" />
         </Style>
-        <Style Selector="Button.ghost:pointerover /template/ ContentPresenter">
+        <Style Selector="Button.ghost:pointerover /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Button.ghost:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Button.ghost:pressed">
+            <Setter Property="Opacity" Value="0.8" />
+        </Style>
+        <Style Selector="Button.ghost:disabled /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{StaticResource TextMuted}" />
+        </Style>
+        <Style Selector="Button.ghost:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource FillHoverStrong}" />
+        </Style>
+
+        <!-- Крестик на чипе (после всех Button.ghost:*) -->
+        <Style Selector="Button.chipx">
+            <Setter Property="Width" Value="20" />
+            <Setter Property="Height" Value="20" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Margin" Value="0,-2,-6,-2" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.chipx:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource FillHoverStrong}" />
+        </Style>
+        <Style Selector="Button.chipx:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource FillHover}" />
+        </Style>
+
+        <!-- «Отмена» в диалогах: та же высота и кегль, что у зелёной кнопки (после всех Button.ghost:*) -->
+        <Style Selector="Button.ghost.dlg">
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="MinWidth" Value="90" />
+            <Setter Property="Padding" Value="16,0" />
+            <Setter Property="CornerRadius" Value="{StaticResource RadiusS}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.ghost.dlg:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource FillHover}" />
+        </Style>
+        <Style Selector="Button.ghost.dlg:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource FillPressed}" />
+        </Style>
+        <!-- Фокус с клавиатуры не должен тускнеть при наведении мыши -->
+        <Style Selector="Button.ghost.dlg:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource FillHoverStrong}" />
+        </Style>
+
+        <!-- Кнопка закрытия в заголовке вторичных окон (нейтральная) -->
+        <Style Selector="Button.winclose">
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="{StaticResource RadiusS}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Foreground" Value="{StaticResource TextTertiary}" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.winclose:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource FillHoverStrong}" />
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+        <Style Selector="Button.winclose:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource FillHover}" />
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+
+        <!-- Вторичная кнопка (Обзор…, Папка…, Вычислить размер) -->
+        <Style Selector="Button.sec">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="CornerRadius" Value="{StaticResource RadiusS}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="Hand" />
         </Style>
 
         <!-- Опасная кнопка (Удалить) -->
         <Style Selector="Button.danger">
-            <Setter Property="Background" Value="#A33B3B" />
+            <Setter Property="Background" Value="{StaticResource DangerBrush}" />
             <Setter Property="Foreground" Value="White" />
             <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="CornerRadius" Value="{StaticResource RadiusS}" />
+            <Setter Property="BorderThickness" Value="0" />
             <Setter Property="MinWidth" Value="110" />
             <Setter Property="MinHeight" Value="34" />
             <Setter Property="Padding" Value="16,0" />
@@ -95,47 +333,113 @@
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
-        <Style Selector="Button.danger:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="#C44949" />
+        <Style Selector="Button.danger /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource DangerBrush}" />
+            <Setter Property="Foreground" Value="White" />
         </Style>
-        <Style Selector="Button.danger:pressed /template/ ContentPresenter">
-            <Setter Property="Background" Value="#7E2E2E" />
+        <Style Selector="Button.danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource DangerHoverBrush}" />
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+        <Style Selector="Button.danger:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource DangerPressedBrush}" />
+            <Setter Property="Foreground" Value="White" />
         </Style>
 
         <!-- TextBox / AutoCompleteBox / ComboBox «только нижняя линия» -->
         <Style Selector="TextBox.underline, AutoCompleteBox.underline, ComboBox.underline">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0,0,0,1" />
-            <Setter Property="BorderBrush" Value="#33FFFFFF" />
+            <Setter Property="BorderBrush" Value="{StaticResource StrokeControl}" />
             <Setter Property="CornerRadius" Value="0" />
         </Style>
-        <Style Selector="TextBox.underline:pointerover, AutoCompleteBox.underline:pointerover, ComboBox.underline:pointerover">
-            <Setter Property="BorderBrush" Value="#66FFFFFF" />
+        <Style Selector="TextBox.underline">
+            <Setter Property="Padding" Value="2,5,2,6" />
         </Style>
-        <Style Selector="TextBox.underline:focus, AutoCompleteBox.underline:focus">
-            <Setter Property="BorderBrush" Value="#99FFFFFF" />
+        <Style Selector="TextBox.underline:pointerover, AutoCompleteBox.underline:pointerover, ComboBox.underline:pointerover">
+            <Setter Property="BorderBrush" Value="{StaticResource StrokeControlHover}" />
+        </Style>
+        <!-- Состояния рисует Fluent на шаблонной части — там и перебиваем -->
+        <Style Selector="TextBox.underline:pointerover /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="{StaticResource StrokeControlHover}" />
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
+        </Style>
+        <Style Selector="TextBox.underline:focus /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+            <Setter Property="BorderThickness" Value="0,0,0,2" />
+        </Style>
+        <Style Selector="ComboBox.underline:pointerover /template/ Border#Background, ComboBox.underline:pressed /template/ Border#Background">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="{StaticResource StrokeControlHover}" />
+        </Style>
+        <Style Selector="ComboBox.underline:dropdownopen /template/ Border#Background">
+            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+        </Style>
+        <Style Selector="ComboBox.underline:focus-visible /template/ Border#HighlightBackground">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+            <Setter Property="BorderThickness" Value="0,0,0,2" />
         </Style>
 
-        <!-- RadioButton как текстовая ссылка (фильтр по статусу) -->
+        <!-- Поле только для чтения — «колодец», отличный от редактируемого поля -->
+        <Style Selector="TextBox[IsReadOnly=True]">
+            <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
+        </Style>
+        <Style Selector="TextBox[IsReadOnly=True] /template/ Border#PART_BorderElement, TextBox[IsReadOnly=True]:pointerover /template/ Border#PART_BorderElement, TextBox[IsReadOnly=True]:focus /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="{StaticResource FillPressed}" />
+            <Setter Property="BorderBrush" Value="{StaticResource StrokeHairline}" />
+        </Style>
+
+        <!-- Путь только для чтения (выбирается кнопкой «Файл…/Обзор…»): тот же вид,
+             что у read-only поля, но длинный путь сокращается в середине —
+             видны диск и конец пути (папка игры, .exe), а не «C:\Users\…» -->
+        <Style Selector="Border.pathwell">
+            <Setter Property="Background" Value="{StaticResource FillPressed}" />
+            <Setter Property="BorderBrush" Value="{StaticResource StrokeHairline}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="Padding" Value="10,0" />
+        </Style>
+        <Style Selector="Border.pathwell TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextTrimming" Value="{x:Static TextTrimming.PathSegmentEllipsis}" />
+        </Style>
+        <Style Selector="Border.pathwell TextBlock.placeholder">
+            <Setter Property="Foreground" Value="{StaticResource TextTertiary}" />
+        </Style>
+
+        <!-- RadioButton как текстовая ссылка (фильтр по статусу); активный — зелёная черта снизу -->
         <Style Selector="RadioButton.filter">
-            <Setter Property="Foreground" Value="#80FFFFFF" />
-            <Setter Property="FontSize" Value="10.5" />
-            <Setter Property="Padding" Value="2,0" />
+            <Setter Property="Foreground" Value="{StaticResource TextTertiary}" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Padding" Value="0,2,0,3" />
+            <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
                 <ControlTemplate>
                     <ContentPresenter Content="{TemplateBinding Content}"
                                       ContentTemplate="{TemplateBinding ContentTemplate}"
-                                      Padding="{TemplateBinding Padding}" />
+                                      Padding="{TemplateBinding Padding}"
+                                      Background="Transparent"
+                                      BorderBrush="{TemplateBinding BorderBrush}"
+                                      BorderThickness="0,0,0,2" />
                 </ControlTemplate>
             </Setter>
         </Style>
         <Style Selector="RadioButton.filter:pointerover">
-            <Setter Property="Foreground" Value="#CCFFFFFF" />
+            <Setter Property="Foreground" Value="{StaticResource TextBody}" />
         </Style>
         <Style Selector="RadioButton.filter:checked">
             <Setter Property="Foreground" Value="White" />
-            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+        </Style>
+        <Style Selector="RadioButton.filter:focus-visible">
+            <Setter Property="Foreground" Value="White" />
         </Style>
 
         <!-- Тонкие полупрозрачные скроллбары -->
@@ -150,10 +454,36 @@
             <Setter Property="Background" Value="#59FFFFFF" />
         </Style>
 
-        <!-- Мелкая серая подпись поля -->
+        <!-- Текстовые стили: подпись поля, заголовки секций, подсказка -->
         <Style Selector="TextBlock.label">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
+        </Style>
+        <Style Selector="TextBlock.section">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
+            <Setter Property="LetterSpacing" Value="0.6" />
+        </Style>
+        <Style Selector="TextBlock.section.sm">
             <Setter Property="FontSize" Value="11" />
-            <Setter Property="Foreground" Value="#99FFFFFF" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{StaticResource TextTertiary}" />
+        </Style>
+        <Style Selector="TextBlock.hint">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="{StaticResource TextTertiary}" />
+            <Setter Property="LineHeight" Value="16" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+
+        <!-- Сплошная карточка (редактор, статистика) -->
+        <Style Selector="Border.card">
+            <Setter Property="Background" Value="{StaticResource BgCard}" />
+            <Setter Property="BorderBrush" Value="{StaticResource StrokeHairline}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="{StaticResource RadiusL}" />
+            <Setter Property="Padding" Value="16,14" />
         </Style>
 
         <!-- Круглые стрелки карусели скриншотов -->
@@ -162,6 +492,8 @@
             <Setter Property="Height" Value="36" />
             <Setter Property="CornerRadius" Value="18" />
             <Setter Property="Background" Value="#D914171C" />
+            <Setter Property="BorderBrush" Value="{StaticResource StrokeFrame}" />
+            <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Foreground" Value="#BFFFFFFF" />
             <Setter Property="FontSize" Value="14" />
             <Setter Property="Padding" Value="0" />
@@ -173,16 +505,22 @@
         <Style Selector="Button.carnav:pointerover">
             <Setter Property="Foreground" Value="White" />
         </Style>
-        <Style Selector="Button.carnav:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="#5E9E2F" />
+        <Style Selector="Button.carnav:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource AccentHoverBrush}" />
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+        <Style Selector="Button.carnav:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource AccentPressedBrush}" />
+            <Setter Property="Foreground" Value="White" />
         </Style>
 
         <!-- Кнопка удаления на миниатюре скриншота -->
         <Style Selector="Button.shotdel">
-            <Setter Property="Width" Value="22" />
-            <Setter Property="Height" Value="22" />
-            <Setter Property="CornerRadius" Value="11" />
-            <Setter Property="Background" Value="#CC14171C" />
+            <Setter Property="Width" Value="24" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Background" Value="#E614171C" />
             <Setter Property="Foreground" Value="#BFFFFFFF" />
             <Setter Property="Padding" Value="0" />
             <Setter Property="Cursor" Value="Hand" />
@@ -192,13 +530,31 @@
         <Style Selector="Button.shotdel:pointerover">
             <Setter Property="Foreground" Value="White" />
         </Style>
-        <Style Selector="Button.shotdel:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="#A33B3B" />
+        <Style Selector="Button.shotdel:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource DangerBrush}" />
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+        <Style Selector="Button.shotdel:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource DangerPressedBrush}" />
+            <Setter Property="Foreground" Value="White" />
         </Style>
 
         <!-- Строка списка игр: затухание для неустановленных -->
         <Style Selector="StackPanel.gameRow.uninstalled">
-            <Setter Property="Opacity" Value="0.4" />
+            <Setter Property="Opacity" Value="0.55" />
+        </Style>
+
+        <!-- Уведомления: тёмная карточка с рамкой, как у остальных всплывающих окон -->
+        <Style Selector="NotificationCard">
+            <Setter Property="CornerRadius" Value="{StaticResource RadiusL}" />
+            <Setter Property="BorderBrush" Value="{StaticResource StrokeFrame}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Width" Value="320" />
+            <Setter Property="FontSize" Value="13" />
+        </Style>
+        <!-- Height="4" в шаблоне имеет приоритет Template, поэтому нужен селектор с псевдоклассом -->
+        <Style Selector="NotificationCard:information /template/ Panel#PART_HeaderBar, NotificationCard:success /template/ Panel#PART_HeaderBar, NotificationCard:warning /template/ Panel#PART_HeaderBar, NotificationCard:error /template/ Panel#PART_HeaderBar">
+            <Setter Property="Height" Value="3" />
         </Style>
     </Application.Styles>
 </Application>

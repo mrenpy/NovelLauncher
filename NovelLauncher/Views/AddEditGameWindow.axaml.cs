@@ -45,7 +45,7 @@ public partial class AddEditGameWindow : Window
     {
         var vm = new TextInputViewModel(
             "Изображение по URL",
-            "Ссылка на изображение (http/https):",
+            "Ссылка на изображение (http/https)",
             "Скачать");
         var dialog = new TextInputDialogWindow { DataContext = vm };
         return await dialog.ShowDialog<bool>(this) ? vm.Text.Trim() : null;
@@ -54,6 +54,6 @@ public partial class AddEditGameWindow : Window
     private void ShowError(string message)
     {
         _notifications.Show(new Notification(
-            "NovelLauncher", message, NotificationType.Error, TimeSpan.FromSeconds(6)));
+            "Ошибка", message, NotificationType.Error, TimeSpan.FromSeconds(6)));
     }
 }

@@ -9,28 +9,33 @@
         SizeToContent="WidthAndHeight"
         WindowStartupLocation="Manual"
         Background="Transparent"
+        TransparencyLevelHint="Transparent"
         IsHitTestVisible="False"
         Opacity="0">
 
-    <!-- Steam-подобный тост: превью снимка + подпись, угол окна игры -->
-    <Border CornerRadius="8"
+    <!-- Steam-подобный тост: превью снимка + подпись, угол окна игры.
+         Окно прозрачное, чтобы скруглённые углы не были чёрными;
+         если прозрачность недоступна — code-behind делает углы прямыми, фон непрозрачным. -->
+    <Border x:Name="ToastBorder"
+            CornerRadius="8"
             Background="#E614171C"
-            BorderBrush="#33FFFFFF"
+            BorderBrush="#2EFFFFFF"
             BorderThickness="1"
-            Padding="10">
+            Padding="10,10,16,10">
         <StackPanel Orientation="Horizontal" Spacing="12">
             <Border Width="88" Height="50"
                     CornerRadius="4"
                     ClipToBounds="True"
-                    Background="#22FFFFFF">
+                    Background="#22FFFFFF"
+                    BorderBrush="#1AFFFFFF"
+                    BorderThickness="1">
                 <Image x:Name="PreviewImage" Stretch="UniformToFill" />
             </Border>
-            <StackPanel VerticalAlignment="Center" Spacing="3">
+            <StackPanel VerticalAlignment="Center" Spacing="2">
                 <TextBlock Text="Скриншот сохранён"
                            FontSize="13" FontWeight="SemiBold"
                            Foreground="White" />
-                <TextBlock Text="F12 — сделать ещё один"
-                           FontSize="11" Foreground="#99FFFFFF" />
+                <TextBlock FontSize="11" Foreground="#99FFFFFF"><Run Text="F12" FontWeight="SemiBold" Foreground="#E6FFFFFF" /><Run Text=" — сделать ещё один" /></TextBlock>
             </StackPanel>
         </StackPanel>
     </Border>

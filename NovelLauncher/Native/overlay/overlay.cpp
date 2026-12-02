@@ -1010,7 +1010,19 @@ static void MenuUnlockGallery()
     else          wsprintfW(g_menuStatus, L"Ошибка python: %d", rc);
 }
 
+/// Игра сейчас на переднем плане? GetAsyncKeyState видит нажатия во всей системе,
+/// поэтому без этой проверки Shift+Tab или клик в другой программе срабатывали бы в игре.
+static bool GameIsForeground()
+{
+    HWND fg = GetForegroundWindow();
+    if (!fg) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    return pid == GetCurrentProcessId();
+}
+
 /// Поток ввода меню: Shift+Tab — открыть/закрыть, Esc — закрыть, ЛКМ — клик.
+/// Реагирует только когда игра на переднем плане; ушли из игры — меню закрывается.
 /// Пока меню открыто — пинаем окно игры, чтобы event-driven рендереры
 /// (Ren'Py/SDL) продолжали выдавать кадры, в которые рисуется меню.
 static DWORD WINAPI MenuThread(LPVOID)
@@ -1018,6 +1030,22 @@ static DWORD WINAPI MenuThread(LPVOID)
     bool wasCombo = false, wasEsc = false, wasBtn = false;
     for (;;)
     {
+        bool active = GameIsForeground();
+        if (!active)
+        {
+            // Игра в фоне: меню закрываем (иначе она перерисовывалась бы 60 раз в секунду
+            // впустую) и ввод не читаем. Запоминаем нажатое, чтобы не сработать
+            // «задним числом» при возврате в игру с зажатыми клавишами.
+            // Будим игру один раз: событийные движки (Ren'Py) сами не перерисуются,
+            // и последний кадр с нарисованным меню остался бы на экране.
+            if (InterlockedExchange(&g_menuOpen, 0)) WakeGame();
+            wasCombo = (GetAsyncKeyState(VK_SHIFT) & 0x8000) && (GetAsyncKeyState(VK_TAB) & 0x8000);
+            wasEsc = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+            wasBtn = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            Sleep(50);
+            continue;
+        }
+
         SHORT sh = GetAsyncKeyState(VK_SHIFT);
         SHORT tb = GetAsyncKeyState(VK_TAB);
         bool combo = (sh & 0x8000) && (tb & 0x8000);
@@ -1086,7 +1114,7 @@ static DWORD WINAPI MenuThread(LPVOID)
             }
             WakeGame();     // event-driven игры — меню требует постоянных кадров
         }
-        Sleep(16);
+        Sleep(g_menuOpen ? 16 : 30); // закрытое меню — опрос реже, Shift+Tab всё равно ловится
     }
     return 0;
 }

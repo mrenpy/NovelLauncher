@@ -8,6 +8,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
+using NovelLauncher.Helpers;
 using NovelLauncher.Models;
 using NovelLauncher.ViewModels;
 
@@ -81,6 +82,10 @@ public partial class MainWindow : Window
         // Стартовое состояние — окно открывается развёрнутым.
         if (maxIconBox is not null) maxIconBox.IsVisible = WindowState != WindowState.Maximized;
         if (maxIconRestore is not null) maxIconRestore.IsVisible = WindowState == WindowState.Maximized;
+
+        // Ресайз-грипы обходят полосу кнопок окна (она прижата к правому верхнему углу).
+        if (this.FindControl<StackPanel>("WindowButtons") is { } windowButtons)
+            windowButtons.SizeChanged += (_, e) => UpdateGripInsets(e.NewSize);
 
         // Размер области фона, экран и масштаб -> ViewModel (под них декодируется
         // и размывается арт, считаются рамки миниатюр). Первый раз — когда окно
@@ -227,6 +232,19 @@ public partial class MainWindow : Window
             _moveGrip.PointerCaptureLost -= OnMoveDragLost;
             _moveGrip = null;
         }
+    }
+
+    /// <summary>
+    /// Верхний и правый грипы не заходят на кнопки окна: «Закрыть» занимает
+    /// правый верхний угол, и клик по её краю иначе начинал бы ресайз.
+    /// Правый край начинается сразу под полосой кнопок.
+    /// </summary>
+    private void UpdateGripInsets(Size buttons)
+    {
+        if (this.FindControl<Border>("GripNorth") is { } north)
+            north.Margin = new Thickness(0, 0, buttons.Width, 0);
+        if (this.FindControl<Border>("GripEast") is { } east)
+            east.Margin = new Thickness(0, buttons.Height, 0, 0);
     }
 
     // Ручной ресайз вместо BeginResizeDrag: на окне без системной рамки
@@ -512,7 +530,8 @@ public partial class MainWindow : Window
         var scroll = this.FindControl<ScrollViewer>("ShotsScroll");
         if (scroll is null) return;
 
-        var step = Math.Max(250, scroll.Viewport.Width * 0.8);
+        // Ровно одна страница: три миниатюры 206 DIP + три промежутка по 10.
+        const double step = 3 * (206 + 10);
         var max = Math.Max(0, scroll.Extent.Width - scroll.Viewport.Width);
         scroll.Offset = new Vector(
             Math.Clamp(scroll.Offset.X + direction * step, 0, max),
@@ -599,7 +618,7 @@ public partial class MainWindow : Window
 
     private async Task<AddEditGameViewModel?> ShowGameEditorAsync(AddEditGameViewModel vm)
     {
-        var dialog = new AddEditGameWindow { DataContext = vm };
+        var dialog = new AddEditGameWindow { DataContext = vm }.FitHeightToOwnerScreen(this);
         return await dialog.ShowDialog<bool>(this) ? vm : null;
     }
 
@@ -611,14 +630,14 @@ public partial class MainWindow : Window
 
     private async Task ShowStatisticsAsync(StatisticsViewModel vm)
     {
-        var dialog = new StatisticsWindow { DataContext = vm };
+        var dialog = new StatisticsWindow { DataContext = vm }.FitHeightToOwnerScreen(this);
         await dialog.ShowDialog(this);
     }
 
     private void ShowError(string message)
     {
         _notifications.Show(new Notification(
-            "NovelLauncher", message, NotificationType.Error, System.TimeSpan.FromSeconds(6)));
+            "Ошибка", message, NotificationType.Error, System.TimeSpan.FromSeconds(6)));
     }
 
     private void ShowInfo(string message)

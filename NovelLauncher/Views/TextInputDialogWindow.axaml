@@ -1,36 +1,66 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:NovelLauncher.ViewModels"
+        xmlns:h="using:NovelLauncher.Helpers"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-        mc:Ignorable="d" d:DesignWidth="480" d:DesignHeight="170"
+        mc:Ignorable="d" d:DesignWidth="520" d:DesignHeight="190"
         x:Class="NovelLauncher.Views.TextInputDialogWindow"
         x:DataType="vm:TextInputViewModel"
         Title="{Binding Title}"
         Icon="/Assets/logo.ico"
-        Width="480" SizeToContent="Height"
+        Width="520" SizeToContent="Height"
         CanResize="False"
+        WindowDecorations="None"
         WindowStartupLocation="CenterOwner"
         Background="#FF14171C">
 
-    <StackPanel Margin="24" Spacing="14">
-        <StackPanel Spacing="6">
-            <TextBlock Classes="label" Text="{Binding Label}" />
-            <TextBox Text="{Binding Text}">
-                <TextBox.KeyBindings>
-                    <KeyBinding Gesture="Enter" Command="{Binding ConfirmCommand}" />
-                </TextBox.KeyBindings>
-            </TextBox>
-        </StackPanel>
+    <!-- 1px-рамка вместо системной кромки безрамочного окна (без тени) -->
+    <Border BorderBrush="#2EFFFFFF" BorderThickness="1">
+        <DockPanel>
 
-        <StackPanel Orientation="Horizontal"
-                    HorizontalAlignment="Right"
-                    Spacing="10">
-            <Button Classes="ghost" Content="Отмена"
-                    Padding="14,6" FontSize="13"
-                    Command="{Binding CancelCommand}" />
-            <Button Classes="accent" Content="{Binding ConfirmText}"
-                    Command="{Binding ConfirmCommand}" />
-        </StackPanel>
-    </StackPanel>
+            <!-- Шапка как у «Настроек»: заголовок + крестик; также область драга окна -->
+            <Border DockPanel.Dock="Top"
+                    Background="#FF101318"
+                    BorderBrush="#14FFFFFF" BorderThickness="0,0,0,1"
+                    Padding="24,8,12,8"
+                    PointerPressed="OnTitleBarPointerPressed">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Classes="winclose"
+                            ToolTip.Tip="Закрыть"
+                            Command="{Binding CancelCommand}">
+                        <PathIcon Data="{x:Static h:IconPack.Close}"
+                                  Width="10" Height="10" />
+                    </Button>
+                    <TextBlock Text="{Binding Title}"
+                               FontSize="14" FontWeight="SemiBold"
+                               Foreground="#F2FFFFFF"
+                               VerticalAlignment="Center" />
+                </DockPanel>
+            </Border>
+
+            <StackPanel Margin="24" Spacing="18">
+                <StackPanel Spacing="6">
+                    <TextBlock Classes="label" Text="{Binding Label}" />
+                    <TextBox x:Name="InputBox"
+                             Text="{Binding Text}"
+                             PlaceholderText="https://…">
+                        <TextBox.KeyBindings>
+                            <KeyBinding Gesture="Enter" Command="{Binding ConfirmCommand}" />
+                        </TextBox.KeyBindings>
+                    </TextBox>
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal"
+                            HorizontalAlignment="Right"
+                            Spacing="10">
+                    <Button Classes="ghost dlg" Content="Отмена"
+                            IsCancel="True"
+                            Command="{Binding CancelCommand}" />
+                    <Button Classes="accent" Content="{Binding ConfirmText}"
+                            Command="{Binding ConfirmCommand}" />
+                </StackPanel>
+            </StackPanel>
+        </DockPanel>
+    </Border>
 </Window>

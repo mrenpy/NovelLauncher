@@ -13,7 +13,8 @@ namespace NovelLauncher.Converters;
 public sealed class RatingDotFillConverter : IValueConverter
 {
     private static readonly SolidColorBrush Good = new(Color.Parse("#5E9E2F"));
-    private static readonly SolidColorBrush Neutral = new(Color.Parse("#D9A514"));
+    // Янтарный — общий «нейтральный» цвет данных (как Играю / В разработке в статистике).
+    private static readonly SolidColorBrush Neutral = new(Color.Parse("#E0A33A"));
     private static readonly SolidColorBrush Bad = new(Color.Parse("#A33B3B"));
 
     public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)

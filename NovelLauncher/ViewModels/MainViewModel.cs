@@ -74,8 +74,8 @@ public partial class MainViewModel : ViewModelBase
     /// <summary>Номер последнего вызова SyncScreenshots — отменяет отложенную очистку ленты.</summary>
     private int _shotsSyncToken;
 
-    /// <summary>Рамка миниатюры скриншота в пикселях: плитка 240×135 DIP при текущем масштабе.</summary>
-    private static (int Width, int Height) ShotThumbBox => ThumbnailCache.PixelBox(240, 135);
+    /// <summary>Рамка миниатюры скриншота в пикселях: плитка 206×116 DIP при текущем масштабе.</summary>
+    private static (int Width, int Height) ShotThumbBox => ThumbnailCache.PixelBox(206, 116);
 
     // ---------- Фон главного окна ----------
 
@@ -148,15 +148,30 @@ public partial class MainViewModel : ViewModelBase
     public bool IsEmpty => Games.Count == 0;
 
     public string EmptyStateText => _allGames.Count == 0
-        ? "Нет игр.\nМеню «Файл» → «Добавить игру»."
-        : "Ничего не найдено.";
+        ? "Библиотека пуста"
+        : "Ничего не найдено";
+
+    /// <summary>Подсказка под заголовком пустого списка: что сделать дальше.</summary>
+    public string EmptyStateHint => _allGames.Count == 0
+        ? "Меню «Файл» → «Добавить игру»"
+        : "Измените запрос или снимите фильтры";
 
     public bool IsSingleSelect => SelectedGames.Count == 1;
 
     /// <summary>Показывать ли блок «Похожие игры».</summary>
     public bool ShowSimilarGames => IsSingleSelect && SimilarGames.Count > 0;
 
-    public string PlayButtonText => IsSelectedGameRunning ? "В ИГРЕ..." : "ИГРАТЬ";
+    public string PlayButtonText => IsSelectedGameRunning ? "В ИГРЕ…" : "ИГРАТЬ";
+
+    /// <summary>
+    /// Почему «ИГРАТЬ» недоступна — подсказка на отключённой кнопке.
+    /// null, когда игру можно запустить (подсказки нет).
+    /// </summary>
+    public string? PlayDisabledReason =>
+        SelectedGame is not { } g ? null
+        : _runningGameIds.Contains(g.Id) ? "Игра уже запущена"
+        : !g.IsInstalled ? "Файлы игры не найдены — укажите путь в редакторе (⚙)"
+        : null;
 
     /// <summary>Фабрика диалога добавления/редактирования (ставится из MainWindow).</summary>
     public Func<AddEditGameViewModel, Task<AddEditGameViewModel?>>? ShowGameEditorAsync { get; set; }
@@ -191,7 +206,12 @@ public partial class MainViewModel : ViewModelBase
         ApplyFilter(); // внутри выберет первую игру, если выбор пуст
     }
 
-    partial void OnSearchTextChanged(string value) => ApplyFilter();
+    partial void OnSearchTextChanged(string value)
+    {
+        // Очистка поиска (крестик, переход из статистики) — сразу; набор текста — с паузой.
+        if (string.IsNullOrEmpty(value)) ApplyFilter();
+        else ScheduleSearch();
+    }
 
     partial void OnSelectedSortChanged(SortOption value) => ApplyFilter();
 
@@ -210,6 +230,10 @@ public partial class MainViewModel : ViewModelBase
     /// <summary>Версия выбранной игры для панели деталей (прочерк, если пусто).</summary>
     public string SelectedGameVersion =>
         string.IsNullOrWhiteSpace(SelectedGame?.Version) ? "—" : SelectedGame!.Version;
+
+    /// <summary>Разработчик выбранной игры для панели деталей (прочерк, если пусто).</summary>
+    public string SelectedGameAuthorText =>
+        string.IsNullOrWhiteSpace(SelectedGame?.Author) ? "—" : SelectedGame!.Author;
 
     /// <summary>Размер файлов выбранной игры (прочерк, если не вычислялся).</summary>
     public string SelectedGameSize =>
@@ -242,6 +266,7 @@ public partial class MainViewModel : ViewModelBase
         SyncLaunchOptions();
         SelectedRating = value?.Rating ?? UserRating.None;
         OnPropertyChanged(nameof(SelectedGameVersion));
+        OnPropertyChanged(nameof(SelectedGameAuthorText));
         OnPropertyChanged(nameof(SelectedGameSize));
         OnPropertyChanged(nameof(SelectedGameInstalledText));
         NotifySelectedStats();
@@ -763,6 +788,7 @@ public partial class MainViewModel : ViewModelBase
     {
         IsSelectedGameRunning = SelectedGame is not null && _runningGameIds.Contains(SelectedGame.Id);
         OnPropertyChanged(nameof(PlayButtonText));
+        OnPropertyChanged(nameof(PlayDisabledReason));
         PlayCommand.NotifyCanExecuteChanged();
     }
 
@@ -846,7 +872,9 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
-    [RelayCommand(CanExecute = nameof(CanPlay))]
+    // AllowConcurrentExecutions: пока идёт одна игра, можно запустить другую.
+    // Повторный запуск той же игры по-прежнему не даёт CanPlay (_runningGameIds).
+    [RelayCommand(CanExecute = nameof(CanPlay), AllowConcurrentExecutions = true)]
     private async Task Play(Game? game)
     {
         game ??= SelectedGame;
@@ -876,7 +904,7 @@ public partial class MainViewModel : ViewModelBase
     }
 
     /// <summary>Запуск конкретного варианта из меню под «ИГРАТЬ».</summary>
-    [RelayCommand]
+    [RelayCommand(AllowConcurrentExecutions = true)]
     private async Task PlayOption(LaunchOption? option)
     {
         SeasonMenuOpen = false;
@@ -1284,7 +1312,7 @@ public partial class MainViewModel : ViewModelBase
         if (game is null || ShowConfirmAsync is null) return;
 
         var confirmed = await ShowConfirmAsync(new ConfirmDialogViewModel(
-            "Удалить игру",
+            "Удалить игру?",
             $"Удалить «{game.Title}» из библиотеки?\nФайлы игры на диске не затрагиваются.",
             "Удалить"));
         if (!confirmed) return;
@@ -1352,8 +1380,9 @@ public partial class MainViewModel : ViewModelBase
             game.Tags = new List<Tag>(tracked.Tags);
         }
 
-        // Game — обычная POCO-модель: пересобираем список и перевыбираем.
-        ApplyFilter();
+        // Game — обычная POCO-модель без уведомлений: строку этой игры в списке
+        // пересоздаём, иначе там останутся старые название, обложка и «не установлена».
+        ApplyFilter(rebuildRow: game);
         SelectedGames.Clear();
         SelectedGames.Add(game);
     }
@@ -1502,24 +1531,71 @@ public partial class MainViewModel : ViewModelBase
             game.RefreshInstalled();
     }
 
-    private void ApplyFilter()
+    /// <summary>Задержка поиска: список фильтруется после паузы в наборе, а не на каждую букву.</summary>
+    private DispatcherTimer? _searchTimer;
+
+    private void ScheduleSearch()
     {
-        // Запоминаем выбор заранее: Games.Clear() сбрасывает выделение
-        // в ListBox, и синк через SelectedGames обнулит SelectedGame.
+        if (_searchTimer is null)
+        {
+            _searchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+            _searchTimer.Tick += (_, _) =>
+            {
+                _searchTimer.Stop();
+                ApplyFilter();
+            };
+        }
+        _searchTimer.Stop();
+        _searchTimer.Start();
+    }
+
+    private void ApplyFilter(Game? rebuildRow = null)
+    {
+        _searchTimer?.Stop(); // фильтр применяется сейчас — отложенный поиск больше не нужен
+
+        // Запоминаем выбор заранее: если игра пропадёт из списка, ListBox снимет
+        // выделение, и синк через SelectedGames обнулит SelectedGame.
         var keep = SelectedGame;
 
-        Games.Clear();
-        foreach (var game in ApplySort(_allGames.Where(MatchesFilters)))
-            Games.Add(game);
+        var filtered = ApplySort(_allGames.Where(MatchesFilters)).ToList();
+        UpdateGamesInPlace(filtered, rebuildRow);
 
-        // Сохраняем выбор, если игра осталась в выдаче, иначе — первая.
-        var target = keep is not null && Games.Contains(keep) ? keep : Games.FirstOrDefault();
-        SelectedGames.Clear();
-        if (target is not null)
-            SelectedGames.Add(target);
+        // Выбор сохраняем, если игра осталась в выдаче, иначе — первая.
+        // Если выбранная игра та же, ничего не трогаем: правая панель не пересобирается.
+        var target = keep is not null && filtered.Contains(keep) ? keep : filtered.FirstOrDefault();
+        if (SelectedGames.Count != 1 || !ReferenceEquals(SelectedGames[0], target))
+        {
+            SelectedGames.Clear();
+            if (target is not null)
+                SelectedGames.Add(target);
+        }
 
         OnPropertyChanged(nameof(IsEmpty));
         OnPropertyChanged(nameof(EmptyStateText));
+        OnPropertyChanged(nameof(EmptyStateHint));
+    }
+
+    /// <summary>
+    /// Приводит Games к нужному списку минимальными правками (вместо Clear и
+    /// заполнения заново): строки, которые остались, не пересоздаются, и ListBox
+    /// не теряет выделение — при наборе в поиске не «мигает» вся правая панель.
+    /// <paramref name="rebuildRow"/> — игра, чью строку надо пересоздать: её поля
+    /// поменяли на месте, а Game об изменениях не сообщает.
+    /// </summary>
+    private void UpdateGamesInPlace(List<Game> target, Game? rebuildRow = null)
+    {
+        var keep = new HashSet<Game>(target);
+        for (var i = Games.Count - 1; i >= 0; i--)
+            if (!keep.Contains(Games[i]) || ReferenceEquals(Games[i], rebuildRow))
+                Games.RemoveAt(i);
+
+        for (var i = 0; i < target.Count; i++)
+        {
+            if (i < Games.Count && ReferenceEquals(Games[i], target[i])) continue;
+            var existing = Games.IndexOf(target[i]);
+            if (existing > i) Games.RemoveAt(existing); // порядок поменялся (другая сортировка)
+            Games.Insert(i, target[i]);
+        }
     }
 
     private IEnumerable<Game> ApplySort(IEnumerable<Game> source) => SelectedSort?.Mode switch

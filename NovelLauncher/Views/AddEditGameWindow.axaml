@@ -4,6 +4,7 @@
         xmlns:models="using:NovelLauncher.Models"
         xmlns:conv="using:NovelLauncher.Converters"
         xmlns:h="using:NovelLauncher.Helpers"
+        xmlns:ac="using:Avalonia.Data.Converters"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         mc:Ignorable="d" d:DesignWidth="760" d:DesignHeight="580"
@@ -23,13 +24,21 @@
 
     <Window.Resources>
         <conv:ImagePathConverter x:Key="ImagePath" />
+
+        <!-- Стрелки NumericUpDown: прозрачные, без серой плашки в disabled (значение 0) -->
+        <SolidColorBrush x:Key="RepeatButtonBackground" Color="Transparent" />
+        <SolidColorBrush x:Key="RepeatButtonBackgroundPointerOver" Color="#14FFFFFF" />
+        <SolidColorBrush x:Key="RepeatButtonBackgroundPressed" Color="#0DFFFFFF" />
+        <SolidColorBrush x:Key="RepeatButtonBackgroundDisabled" Color="Transparent" />
+        <SolidColorBrush x:Key="RepeatButtonBorderBrushDisabled" Color="Transparent" />
+        <SolidColorBrush x:Key="RepeatButtonForegroundDisabled" Color="#66FFFFFF" />
     </Window.Resources>
 
     <Window.Styles>
         <!-- Левая навигация в стиле Playnite/Steam-свойств -->
         <Style Selector="RadioButton.nav">
             <Setter Property="Foreground" Value="#99FFFFFF" />
-            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontSize" Value="13" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Margin" Value="0,2" />
             <Setter Property="HorizontalAlignment" Value="Stretch" />
@@ -49,6 +58,9 @@
             <Setter Property="Foreground" Value="#E6FFFFFF" />
         </Style>
         <Style Selector="RadioButton.nav:pointerover /template/ Border">
+            <Setter Property="Background" Value="#14FFFFFF" />
+        </Style>
+        <Style Selector="RadioButton.nav:pressed /template/ Border">
             <Setter Property="Background" Value="#0DFFFFFF" />
         </Style>
         <Style Selector="RadioButton.nav:checked">
@@ -58,22 +70,51 @@
         <Style Selector="RadioButton.nav:checked /template/ Border">
             <Setter Property="Background" Value="#1FFFFFFF" />
         </Style>
-
-        <!-- Карточка-секция внутри вкладки -->
-        <Style Selector="Border.card">
-            <Setter Property="Background" Value="#FF1B1F26" />
-            <Setter Property="BorderBrush" Value="#14FFFFFF" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="8" />
-            <Setter Property="Padding" Value="16,14" />
+        <Style Selector="RadioButton.nav:checked PathIcon">
+            <Setter Property="Foreground" Value="#9BD46A" />
         </Style>
 
-        <!-- Мини-подпись секции внутри карточки -->
-        <Style Selector="TextBlock.sect">
-            <Setter Property="FontSize" Value="10.5" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="Foreground" Value="#66FFFFFF" />
-            <Setter Property="Margin" Value="0,0,0,2" />
+        <!-- Кликабельные превью (Медиа): без серой плашки Fluent, рамка-подсказка -->
+        <Style Selector="Button.pick">
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.pick /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Button.pick:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Button.pick:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Button.pick Border.thumb">
+            <Setter Property="BorderBrush" Value="#1AFFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style Selector="Button.pick:pointerover Border.thumb">
+            <Setter Property="BorderBrush" Value="#995E9E2F" />
+        </Style>
+        <Style Selector="Button.pick:pressed Border.thumb">
+            <Setter Property="BorderBrush" Value="#5E9E2F" />
+        </Style>
+
+        <!-- Иконочные кнопки (папка / ссылка / очистить / удалить вариант) -->
+        <Style Selector="Button.icon">
+            <Setter Property="CornerRadius" Value="4" />
+        </Style>
+        <Style Selector="Button.icon:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#1FFFFFFF" />
+        </Style>
+        <Style Selector="Button.icon:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#14FFFFFF" />
+        </Style>
+        <!-- Разрушающие крестики (очистить, удалить вариант, x на чипе): красный глиф на hover -->
+        <Style Selector="Button.clear:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Foreground" Value="#FF8A80" />
         </Style>
 
         <!-- Заголовок вкладки (крупный, над карточками) -->
@@ -84,21 +125,22 @@
         </Style>
     </Window.Styles>
 
+    <!-- 1px рамка окна вместо отсутствующего края DWM -->
+    <Border BorderBrush="#2EFFFFFF" BorderThickness="1">
     <DockPanel>
 
         <!-- Шапка: заголовок + крестик; также область драга окна -->
         <Border DockPanel.Dock="Top"
                 Background="#FF101318"
                 BorderBrush="#14FFFFFF" BorderThickness="0,0,0,1"
-                Padding="18,10"
+                Padding="21,8,12,8"
                 PointerPressed="OnTitleBarPointerPressed">
             <DockPanel>
-                <Button DockPanel.Dock="Right" Classes="ghost"
-                        Padding="8,6"
+                <Button DockPanel.Dock="Right" Classes="winclose"
                         ToolTip.Tip="Закрыть"
                         Command="{Binding CancelCommand}">
                     <PathIcon Data="{x:Static h:IconPack.Close}"
-                              Width="9" Height="9" />
+                              Width="10" Height="10" />
                 </Button>
                 <TextBlock Text="{Binding WindowTitle}"
                            FontSize="14" FontWeight="SemiBold"
@@ -109,16 +151,17 @@
 
         <!-- Кнопки прибиты внизу -->
         <Border DockPanel.Dock="Bottom"
-                Background="#FF1B1F26"
-                BorderBrush="#1FFFFFFF" BorderThickness="0,1,0,0"
-                Padding="24,12">
+                Background="#FF101318"
+                BorderBrush="#14FFFFFF" BorderThickness="0,1,0,0"
+                Padding="22,12">
             <StackPanel Orientation="Horizontal"
                         HorizontalAlignment="Right"
                         Spacing="10">
-                <Button Classes="ghost" Content="Отмена"
-                        Padding="14,6" FontSize="13"
+                <Button Classes="ghost dlg" Content="Отмена"
                         Command="{Binding CancelCommand}" />
                 <Button Classes="accent" Content="Сохранить"
+                        ToolTip.ShowOnDisabled="True"
+                        ToolTip.Tip="{Binding SaveHint}"
                         Command="{Binding SaveCommand}" />
             </StackPanel>
         </Border>
@@ -182,15 +225,16 @@
 
                         <!-- Hero: иконка + название + автор/версия -->
                         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="14">
-                            <Border Width="64" Height="64"
+                            <Border Width="72" Height="72"
                                     CornerRadius="8"
                                     Background="#FF22262E"
+                                    BorderBrush="#1AFFFFFF" BorderThickness="1"
                                     ClipToBounds="True">
                                 <Panel>
                                     <PathIcon Data="{x:Static h:IconPack.Image}"
                                               Width="22" Height="22"
-                                              Foreground="#33FFFFFF" />
-                                    <Image Source="{Binding CoverPath, Converter={StaticResource ImagePath}, ConverterParameter=64x64}"
+                                              Foreground="#66FFFFFF" />
+                                    <Image Source="{Binding CoverPath, Converter={StaticResource ImagePath}, ConverterParameter=72x72}"
                                            Stretch="UniformToFill" />
                                 </Panel>
                             </Border>
@@ -198,16 +242,18 @@
                                         VerticalAlignment="Center">
                                 <TextBox Text="{Binding Title}"
                                          Classes="underline"
-                                         FontSize="17" FontWeight="SemiBold"
+                                         FontSize="18" FontWeight="SemiBold"
                                          PlaceholderText="Название игры" />
                                 <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
                                     <TextBox Text="{Binding Author}"
                                              Classes="underline"
                                              FontSize="12"
+                                             ToolTip.Tip="Автор"
                                              PlaceholderText="Автор" />
                                     <TextBox Grid.Column="1" Text="{Binding Version}"
                                              Classes="underline"
                                              FontSize="12"
+                                             ToolTip.Tip="Версия"
                                              PlaceholderText="Версия" />
                                 </Grid>
                             </StackPanel>
@@ -216,7 +262,7 @@
                         <!-- Прогресс -->
                         <Border Classes="card">
                             <StackPanel Spacing="10">
-                                <TextBlock Classes="sect" Text="ПРОГРЕСС" />
+                                <TextBlock Classes="section sm" Text="ПРОГРЕСС" />
                                 <Grid ColumnDefinitions="*,*,*" ColumnSpacing="14">
                                     <StackPanel Spacing="6">
                                         <TextBlock Classes="label" Text="Прохождение" />
@@ -243,7 +289,7 @@
                                         </ComboBox>
                                     </StackPanel>
                                     <StackPanel Grid.Column="2" Spacing="6">
-                                        <TextBlock Classes="label" Text="Время (сек.)" />
+                                        <TextBlock Classes="label" Text="Время в игре, сек." />
                                         <NumericUpDown Value="{Binding PlayTimeSeconds}"
                                                        Minimum="0"
                                                        Maximum="999999999"
@@ -258,11 +304,12 @@
                         <!-- Описание -->
                         <Border Classes="card">
                             <StackPanel Spacing="8">
-                                <TextBlock Classes="sect" Text="ОПИСАНИЕ" />
+                                <TextBlock Classes="section sm" Text="ОПИСАНИЕ" />
                                 <TextBox Text="{Binding Description}"
                                          AcceptsReturn="True"
                                          TextWrapping="Wrap"
-                                         Height="200"
+                                         Height="168"
+                                         Padding="10,8"
                                          PlaceholderText="О чём игра, особенности перевода, ссылки…" />
                             </StackPanel>
                         </Border>
@@ -276,7 +323,7 @@
 
                         <Border Classes="card">
                             <StackPanel Spacing="8">
-                                <TextBlock Classes="sect" Text="ЖАНРЫ" />
+                                <TextBlock Classes="section sm" Text="ЖАНРЫ" />
                                 <ItemsControl ItemsSource="{Binding GenreChips}">
                                     <ItemsControl.ItemsPanel>
                                         <ItemsPanelTemplate>
@@ -285,18 +332,22 @@
                                     </ItemsControl.ItemsPanel>
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate x:DataType="x:String">
-                                            <Border Background="#40FFFFFF"
-                                                    CornerRadius="12"
-                                                    Padding="10,4"
+                                            <!-- Жанр — квадратный контур, как в главном окне -->
+                                            <Border Background="Transparent"
+                                                    BorderBrush="#66FFFFFF"
+                                                    BorderThickness="1"
+                                                    CornerRadius="4"
+                                                    Padding="10,3,8,3"
                                                     Margin="0,0,6,6">
                                                 <StackPanel Orientation="Horizontal" Spacing="4">
                                                     <TextBlock Text="{Binding}" FontSize="12"
+                                                               Foreground="#E6FFFFFF"
                                                                VerticalAlignment="Center" />
-                                                    <Button Classes="ghost" Padding="4,0"
+                                                    <Button Classes="ghost chipx clear"
                                                             Command="{Binding $parent[ItemsControl].((vm:AddEditGameViewModel)DataContext).RemoveGenreChipCommand}"
                                                             CommandParameter="{Binding}">
                                                         <PathIcon Data="{x:Static h:IconPack.Close}"
-                                                                  Width="7" Height="7" />
+                                                                  Width="8" Height="8" />
                                                     </Button>
                                                 </StackPanel>
                                             </Border>
@@ -317,7 +368,7 @@
 
                         <Border Classes="card">
                             <StackPanel Spacing="8">
-                                <TextBlock Classes="sect" Text="ТЕГИ" />
+                                <TextBlock Classes="section sm" Text="ТЕГИ" />
                                 <ItemsControl ItemsSource="{Binding TagChips}">
                                     <ItemsControl.ItemsPanel>
                                         <ItemsPanelTemplate>
@@ -326,18 +377,20 @@
                                     </ItemsControl.ItemsPanel>
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate x:DataType="x:String">
+                                            <!-- Тег — круглая «пилюля», как в главном окне -->
                                             <Border Background="#40FFFFFF"
                                                     CornerRadius="12"
-                                                    Padding="10,4"
+                                                    Padding="10,3,8,3"
                                                     Margin="0,0,6,6">
                                                 <StackPanel Orientation="Horizontal" Spacing="4">
                                                     <TextBlock Text="{Binding}" FontSize="12"
+                                                               Foreground="#E6FFFFFF"
                                                                VerticalAlignment="Center" />
-                                                    <Button Classes="ghost" Padding="4,0"
+                                                    <Button Classes="ghost chipx clear"
                                                             Command="{Binding $parent[ItemsControl].((vm:AddEditGameViewModel)DataContext).RemoveTagChipCommand}"
                                                             CommandParameter="{Binding}">
                                                         <PathIcon Data="{x:Static h:IconPack.Close}"
-                                                                  Width="7" Height="7" />
+                                                                  Width="8" Height="8" />
                                                     </Button>
                                                 </StackPanel>
                                             </Border>
@@ -370,46 +423,46 @@
                     <StackPanel Margin="22,18,22,14" Spacing="14">
 
                         <!-- Клик по превью = выбрать файл; путь — в тултипе -->
-                        <Border Classes="card">
-                            <StackPanel Spacing="16">
+                        <Border Classes="card" Padding="16,12">
+                            <StackPanel Spacing="12">
 
                                 <!-- Ряд 1: иконка + карточка -->
                                 <StackPanel Orientation="Horizontal" Spacing="20">
 
                                 <!-- Иконка 1:1 -->
                                 <StackPanel Spacing="6">
-                                    <TextBlock Classes="sect" Text="ИКОНКА 1:1" />
-                                    <Button Padding="0" Background="Transparent"
+                                    <TextBlock Classes="section sm" Text="ИКОНКА 1:1" />
+                                    <Button Classes="pick"
                                             HorizontalAlignment="Left"
                                             Command="{Binding BrowseCoverCommand}"
                                             ToolTip.Tip="{Binding CoverPath, TargetNullValue=Выбрать файл…}">
-                                        <Border Width="140" Height="140"
+                                        <Border Classes="thumb" Width="120" Height="120"
                                                 CornerRadius="6"
                                                 Background="#FF22262E"
                                                 ClipToBounds="True">
                                             <Panel>
                                                 <PathIcon Data="{x:Static h:IconPack.Image}"
                                                           Width="26" Height="26"
-                                                          Foreground="#33FFFFFF" />
-                                                <Image Source="{Binding CoverPath, Converter={StaticResource ImagePath}, ConverterParameter=140x140}"
+                                                          Foreground="#66FFFFFF" />
+                                                <Image Source="{Binding CoverPath, Converter={StaticResource ImagePath}, ConverterParameter=120x120}"
                                                        Stretch="UniformToFill" />
                                             </Panel>
                                         </Border>
                                     </Button>
                                     <StackPanel Orientation="Horizontal" Spacing="4">
-                                        <Button Classes="ghost" Padding="8,6"
+                                        <Button Classes="ghost icon" Padding="7,4"
                                                 ToolTip.Tip="Выбрать файл…"
                                                 Command="{Binding BrowseCoverCommand}">
                                             <PathIcon Data="{x:Static h:IconPack.Folder}"
                                                       Width="13" Height="13" />
                                         </Button>
-                                        <Button Classes="ghost" Padding="8,6"
+                                        <Button Classes="ghost icon" Padding="7,4"
                                                 ToolTip.Tip="Загрузить по URL…"
                                                 Command="{Binding CoverFromUrlCommand}">
                                             <PathIcon Data="{x:Static h:IconPack.LinkVariant}"
                                                       Width="13" Height="13" />
                                         </Button>
-                                        <Button Classes="ghost" Padding="8,6"
+                                        <Button Classes="ghost icon clear" Padding="7,4"
                                                 ToolTip.Tip="Очистить"
                                                 Command="{Binding ClearCoverCommand}">
                                             <PathIcon Data="{x:Static h:IconPack.Close}"
@@ -420,38 +473,38 @@
 
                                 <!-- Карточка 9:10 -->
                                 <StackPanel Spacing="6">
-                                    <TextBlock Classes="sect" Text="КАРТОЧКА 9:10" />
-                                    <Button Padding="0" Background="Transparent"
+                                    <TextBlock Classes="section sm" Text="КАРТОЧКА 9:10" />
+                                    <Button Classes="pick"
                                             HorizontalAlignment="Left"
                                             Command="{Binding BrowseCardCommand}"
                                             ToolTip.Tip="{Binding CardPath, TargetNullValue=Выбрать файл…}">
-                                        <Border Width="126" Height="140"
+                                        <Border Classes="thumb" Width="108" Height="120"
                                                 CornerRadius="6"
                                                 Background="#FF22262E"
                                                 ClipToBounds="True">
                                             <Panel>
                                                 <PathIcon Data="{x:Static h:IconPack.Image}"
                                                           Width="26" Height="26"
-                                                          Foreground="#33FFFFFF" />
-                                                <Image Source="{Binding CardPath, Converter={StaticResource ImagePath}, ConverterParameter=126x140}"
+                                                          Foreground="#66FFFFFF" />
+                                                <Image Source="{Binding CardPath, Converter={StaticResource ImagePath}, ConverterParameter=108x120}"
                                                        Stretch="UniformToFill" />
                                             </Panel>
                                         </Border>
                                     </Button>
                                     <StackPanel Orientation="Horizontal" Spacing="4">
-                                        <Button Classes="ghost" Padding="8,6"
+                                        <Button Classes="ghost icon" Padding="7,4"
                                                 ToolTip.Tip="Выбрать файл…"
                                                 Command="{Binding BrowseCardCommand}">
                                             <PathIcon Data="{x:Static h:IconPack.Folder}"
                                                       Width="13" Height="13" />
                                         </Button>
-                                        <Button Classes="ghost" Padding="8,6"
+                                        <Button Classes="ghost icon" Padding="7,4"
                                                 ToolTip.Tip="Загрузить по URL…"
                                                 Command="{Binding CardFromUrlCommand}">
                                             <PathIcon Data="{x:Static h:IconPack.LinkVariant}"
                                                       Width="13" Height="13" />
                                         </Button>
-                                        <Button Classes="ghost" Padding="8,6"
+                                        <Button Classes="ghost icon clear" Padding="7,4"
                                                 ToolTip.Tip="Очистить"
                                                 Command="{Binding ClearCardCommand}">
                                             <PathIcon Data="{x:Static h:IconPack.Close}"
@@ -463,38 +516,38 @@
 
                                 <!-- Ряд 2: фон 16:9 крупно -->
                                 <StackPanel Spacing="6">
-                                    <TextBlock Classes="sect" Text="ФОН 16:9" />
-                                    <Button Padding="0" Background="Transparent"
+                                    <TextBlock Classes="section sm" Text="ФОН 16:9" />
+                                    <Button Classes="pick"
                                             HorizontalAlignment="Left"
                                             Command="{Binding BrowseBackgroundCommand}"
                                             ToolTip.Tip="{Binding BackgroundPath, TargetNullValue=Выбрать файл…}">
-                                        <Border Width="384" Height="216"
+                                        <Border Classes="thumb" Width="304" Height="171"
                                                 CornerRadius="6"
                                                 Background="#FF22262E"
                                                 ClipToBounds="True">
                                             <Panel>
                                                 <PathIcon Data="{x:Static h:IconPack.Image}"
                                                           Width="30" Height="30"
-                                                          Foreground="#33FFFFFF" />
-                                                <Image Source="{Binding BackgroundPath, Converter={StaticResource ImagePath}, ConverterParameter=384x216}"
+                                                          Foreground="#66FFFFFF" />
+                                                <Image Source="{Binding BackgroundPath, Converter={StaticResource ImagePath}, ConverterParameter=304x171}"
                                                        Stretch="UniformToFill" />
                                             </Panel>
                                         </Border>
                                     </Button>
                                     <StackPanel Orientation="Horizontal" Spacing="4">
-                                        <Button Classes="ghost" Padding="8,6"
+                                        <Button Classes="ghost icon" Padding="7,4"
                                                 ToolTip.Tip="Выбрать файл…"
                                                 Command="{Binding BrowseBackgroundCommand}">
                                             <PathIcon Data="{x:Static h:IconPack.Folder}"
                                                       Width="13" Height="13" />
                                         </Button>
-                                        <Button Classes="ghost" Padding="8,6"
+                                        <Button Classes="ghost icon" Padding="7,4"
                                                 ToolTip.Tip="Загрузить по URL…"
                                                 Command="{Binding BackgroundFromUrlCommand}">
                                             <PathIcon Data="{x:Static h:IconPack.LinkVariant}"
                                                       Width="13" Height="13" />
                                         </Button>
-                                        <Button Classes="ghost" Padding="8,6"
+                                        <Button Classes="ghost icon clear" Padding="7,4"
                                                 ToolTip.Tip="Очистить"
                                                 Command="{Binding ClearBackgroundCommand}">
                                             <PathIcon Data="{x:Static h:IconPack.Close}"
@@ -507,7 +560,7 @@
                         </Border>
 
                         <TextBlock Classes="label"
-                                   Text="Скачивание изображения..."
+                                   Text="Скачивание изображения…"
                                    IsVisible="{Binding IsBusy}" />
                     </StackPanel>
                 </ScrollViewer>
@@ -519,16 +572,16 @@
                         <!-- Движок и путь -->
                         <Border Classes="card">
                             <StackPanel Spacing="10">
-                                <TextBlock Classes="sect" Text="ДВИЖОК И ПУТЬ" />
+                                <TextBlock Classes="section sm" Text="ДВИЖОК И ПУТЬ" />
                                 <Grid ColumnDefinitions="Auto,*" ColumnSpacing="14">
-                                    <StackPanel Spacing="6" Width="180">
+                                    <StackPanel Spacing="6" Width="150">
                                         <TextBlock Classes="label" Text="Движок" />
                                         <ComboBox ItemsSource="{Binding EngineTypes}"
                                                   SelectedItem="{Binding SelectedEngine}"
                                                   HorizontalAlignment="Stretch">
                                             <ComboBox.ItemTemplate>
                                                 <DataTemplate x:DataType="models:EngineType">
-                                                    <TextBlock Text="{Binding Converter={StaticResource EngineText}}" />
+                                                    <TextBlock Text="{Binding Converter={StaticResource EngineText}, ConverterParameter=editor}" />
                                                 </DataTemplate>
                                             </ComboBox.ItemTemplate>
                                         </ComboBox>
@@ -536,19 +589,25 @@
                                     <StackPanel Grid.Column="1" Spacing="6">
                                         <TextBlock Classes="label" Text="{Binding GamePathLabel}" />
                                         <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
-                                            <TextBox Text="{Binding GamePath}"
-                                                     IsReadOnly="True"
-                                                     Foreground="#CCFFFFFF" />
-                                            <Button Grid.Column="1" Content="Обзор..."
+                                            <Border Classes="pathwell"
+                                                    ToolTip.Tip="{Binding GamePath}"
+                                                    ToolTip.ServiceEnabled="{Binding GamePath, Converter={x:Static ac:StringConverters.IsNotNullOrEmpty}}">
+                                                <Panel>
+                                                    <TextBlock Text="{Binding GamePath}" />
+                                                    <TextBlock Classes="placeholder" Text="Не выбран"
+                                                               IsVisible="{Binding GamePath, Converter={x:Static ac:StringConverters.IsNullOrEmpty}}" />
+                                                </Panel>
+                                            </Border>
+                                            <Button Grid.Column="1" Classes="sec" Content="Файл…"
                                                     Command="{Binding BrowseGameCommand}" />
-                                            <Button Grid.Column="2" Content="Папка..."
+                                            <Button Grid.Column="2" Classes="sec" Content="Папка…"
                                                     Command="{Binding BrowseGameFolderCommand}"
                                                     IsVisible="{Binding !IsRenPySdk}" />
                                         </Grid>
                                     </StackPanel>
                                 </Grid>
                                 <StackPanel Orientation="Horizontal" Spacing="10">
-                                    <Button Padding="12,5" FontSize="12"
+                                    <Button Classes="sec"
                                             Command="{Binding ComputeSizeCommand}"
                                             IsEnabled="{Binding !IsComputingSize}">
                                         <StackPanel Orientation="Horizontal" Spacing="6">
@@ -567,8 +626,8 @@
                         <!-- Дополнительные варианты -->
                         <Border Classes="card">
                             <StackPanel Spacing="8">
-                                <TextBlock Classes="sect"
-                                           Text="ДОПОЛНИТЕЛЬНЫЕ ВАРИАНТЫ (СЕЗОНЫ, ЭПИЗОДЫ)" />
+                                <TextBlock Classes="section sm"
+                                           Text="ВАРИАНТЫ ЗАПУСКА: СЕЗОНЫ, ЭПИЗОДЫ" />
                                 <ItemsControl ItemsSource="{Binding ExtraTargets}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate x:DataType="vm:LaunchTargetItemVm">
@@ -576,15 +635,24 @@
                                                   ColumnSpacing="6" Margin="0,0,0,6">
                                                 <TextBox Text="{Binding Label}"
                                                          PlaceholderText="Подпись" />
-                                                <TextBox Grid.Column="1" Text="{Binding Path}"
-                                                         IsReadOnly="True"
-                                                         Foreground="#CCFFFFFF"
-                                                         PlaceholderText="Путь к exe / папке" />
-                                                <Button Grid.Column="2" Content="Обзор..."
+                                                <Border Grid.Column="1" Classes="pathwell"
+                                                        ToolTip.Tip="{Binding Path}"
+                                                        ToolTip.ServiceEnabled="{Binding Path, Converter={x:Static ac:StringConverters.IsNotNullOrEmpty}}">
+                                                    <Panel>
+                                                        <TextBlock Text="{Binding Path}" />
+                                                        <TextBlock Classes="placeholder" Text="Путь к exe / папке"
+                                                                   IsVisible="{Binding Path, Converter={x:Static ac:StringConverters.IsNullOrEmpty}}" />
+                                                    </Panel>
+                                                </Border>
+                                                <Button Grid.Column="2" Classes="sec" Content="Обзор…"
                                                         Padding="10,0"
                                                         Command="{Binding $parent[ItemsControl].((vm:AddEditGameViewModel)DataContext).BrowseTargetCommand}"
                                                         CommandParameter="{Binding}" />
-                                                <Button Grid.Column="3" Padding="10,0"
+                                                <Button Grid.Column="3" Classes="ghost icon clear"
+                                                        Width="32" Height="32" Padding="0"
+                                                        CornerRadius="4"
+                                                        HorizontalContentAlignment="Center"
+                                                        VerticalContentAlignment="Center"
                                                         Command="{Binding $parent[ItemsControl].((vm:AddEditGameViewModel)DataContext).RemoveTargetCommand}"
                                                         CommandParameter="{Binding}">
                                                     <PathIcon Data="{x:Static h:IconPack.Close}"
@@ -594,8 +662,7 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
-                                <Button HorizontalAlignment="Left"
-                                        Padding="12,5" FontSize="12"
+                                <Button Classes="sec" HorizontalAlignment="Left"
                                         Command="{Binding AddTargetCommand}">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
                                         <PathIcon Data="{x:Static h:IconPack.Plus}"
@@ -612,6 +679,7 @@
             </Grid>
         </Grid>
     </DockPanel>
+    </Border>
 </Window>
 
 

@@ -13,7 +13,7 @@
         Icon="/Assets/logo.ico"
         Title="NovelLauncher"
         Width="1280" Height="720"
-        MinWidth="960" MinHeight="600"
+        MinWidth="1024" MinHeight="600"
         WindowState="Maximized"
         WindowDecorations="None"
         Background="#FF0B0E13">
@@ -35,8 +35,31 @@
                 <DropShadowEffect Color="#CC000000" BlurRadius="5" OffsetX="0" OffsetY="1" />
             </Setter>
         </Style>
+        <!-- На непрозрачных поверхностях (меню сезонов, уведомления) тень ничего не даёт -->
+        <Style Selector="Border#SeasonMenu TextBlock">
+            <Setter Property="Effect" Value="{x:Null}" />
+        </Style>
+        <Style Selector="NotificationCard TextBlock">
+            <Setter Property="Effect" Value="{x:Null}" />
+        </Style>
+        <Style Selector="ComboBoxItem TextBlock">
+            <Setter Property="Effect" Value="{x:Null}" />
+        </Style>
+        <Style Selector="ToolTip TextBlock">
+            <Setter Property="Effect" Value="{x:Null}" />
+        </Style>
 
-        <!-- Список игр: выделение полупрозрачным, без рамок -->
+        <!-- Стеклянные панели (описание, скриншоты, похожие, подробности) -->
+        <Style Selector="Border.glass">
+            <Setter Property="Background" Value="#40000000" />
+            <Setter Property="BorderBrush" Value="#1AFFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Padding" Value="16,14" />
+        </Style>
+
+        <!-- Список игр: выделение полупрозрачным, без рамок.
+             Состояния — на шаблонной части, иначе Fluent красит строку акцентом. -->
         <Style Selector="ListBox.gameList">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
@@ -44,17 +67,60 @@
         <Style Selector="ListBox.gameList ListBoxItem">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="CornerRadius" Value="6" />
-            <Setter Property="Padding" Value="6,5" />
+            <Setter Property="Padding" Value="0,5,8,5" />
             <Setter Property="Margin" Value="0,1" />
             <Setter Property="MinHeight" Value="0" />
             <Setter Property="HorizontalAlignment" Value="Stretch" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
         </Style>
-        <Style Selector="ListBox.gameList ListBoxItem:pointerover:not(:selected)">
+        <Style Selector="ListBox.gameList ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="#14FFFFFF" />
         </Style>
-        <Style Selector="ListBox.gameList ListBoxItem:selected">
+        <Style Selector="ListBox.gameList ListBoxItem:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#1FFFFFFF" />
+        </Style>
+        <Style Selector="ListBox.gameList ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="#30FFFFFF" />
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+        <Style Selector="ListBox.gameList ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#3DFFFFFF" />
+        </Style>
+        <Style Selector="ListBox.gameList ListBoxItem:selected:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#30FFFFFF" />
+        </Style>
+        <!-- Зелёная полоса-«пилюля» у выделенной строки (места в раскладке не занимает) -->
+        <Style Selector="ListBox.gameList ListBoxItem:selected Border.selbar">
+            <Setter Property="Background" Value="#5E9E2F" />
+        </Style>
+        <!-- Неустановленные игры: тусклее, но выбранная не выглядит отключённой -->
+        <Style Selector="ListBox.gameList ListBoxItem:pointerover StackPanel.gameRow.uninstalled">
+            <Setter Property="Opacity" Value="0.75" />
+        </Style>
+        <Style Selector="ListBox.gameList ListBoxItem:selected StackPanel.gameRow.uninstalled">
+            <Setter Property="Opacity" Value="0.85" />
+        </Style>
+
+        <!-- Меню верхней строки -->
+        <Style Selector="Menu > MenuItem">
+            <Setter Property="Foreground" Value="#E6FFFFFF" />
+        </Style>
+        <!-- «Статистика» рядом с меню: та же подсветка при наведении, что у «Файл»/«Сервис» -->
+        <Style Selector="Button.menubtn:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#1FFFFFFF" />
+        </Style>
+        <Style Selector="Button.menubtn:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#14FFFFFF" />
+        </Style>
+
+        <!-- Список сортировки: выбранный пункт — скруглённая полоса с отступом,
+             как в меню сезонов и в списке игр -->
+        <Style Selector="ComboBox.underline ComboBoxItem">
+            <Setter Property="Margin" Value="4,1" />
+            <Setter Property="CornerRadius" Value="6" />
+        </Style>
+        <Style Selector="ComboBox.underline ComboBoxItem /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="CornerRadius" Value="6" />
         </Style>
 
         <!-- Кнопки кастомного хрома: на всю высоту строки,
@@ -63,19 +129,111 @@
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Foreground" Value="#B3FFFFFF" />
-            <Setter Property="Padding" Value="14,0" />
+            <Setter Property="CornerRadius" Value="0" />
+            <Setter Property="Padding" Value="17,0" />
             <Setter Property="FontSize" Value="14" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="VerticalAlignment" Value="Stretch" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
         <Style Selector="Button.winbtn:pointerover">
-            <Setter Property="Background" Value="#22FFFFFF" />
             <Setter Property="Foreground" Value="White" />
         </Style>
-        <Style Selector="Button.winbtnclose:pointerover">
+        <Style Selector="Button.winbtn:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#1FFFFFFF" />
+        </Style>
+        <Style Selector="Button.winbtn:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#14FFFFFF" />
+        </Style>
+        <Style Selector="Button.winbtnclose:pointerover /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="#E81123" />
+        </Style>
+        <Style Selector="Button.winbtnclose:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#C50F1F" />
+        </Style>
+
+        <!-- Шестерёнка рядом с «ИГРАТЬ» -->
+        <Style Selector="Button.iconbtn:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#1FFFFFFF" />
+            <Setter Property="BorderBrush" Value="#66FFFFFF" />
+        </Style>
+        <Style Selector="Button.iconbtn:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#14FFFFFF" />
+        </Style>
+
+        <!-- Кликабельные значения в деталях (Разработчик, Движок, Статус разработки) -->
+        <Style Selector="Button.link TextBlock">
+            <Setter Property="Foreground" Value="#F2FFFFFF" />
+        </Style>
+        <Style Selector="Button.link:pointerover TextBlock">
+            <Setter Property="Foreground" Value="#9BD46A" />
+            <Setter Property="TextDecorations" Value="Underline" />
+        </Style>
+
+        <!-- Чипы жанров (контур) и меток (пилюля): наведение предвещает зелёный чип фильтра -->
+        <Style Selector="Button.chip Border">
+            <Setter Property="BorderBrush" Value="#66FFFFFF" />
+        </Style>
+        <Style Selector="Button.chip:pointerover Border">
+            <Setter Property="BorderBrush" Value="#5E9E2F" />
+            <Setter Property="Background" Value="#335E9E2F" />
+        </Style>
+        <Style Selector="Button.tagchip Border">
+            <Setter Property="Background" Value="#40FFFFFF" />
+        </Style>
+        <Style Selector="Button.tagchip:pointerover Border">
+            <Setter Property="Background" Value="#335E9E2F" />
+        </Style>
+
+        <!-- Точки оценки: круглая подложка при наведении -->
+        <Style Selector="Button.rate">
+            <Setter Property="CornerRadius" Value="12" />
+        </Style>
+        <Style Selector="Button.rate:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#1FFFFFFF" />
+        </Style>
+
+        <!-- Меню сезонов под «ИГРАТЬ»: текст как в меню «Файл» и в сортировке -->
+        <Style Selector="Border#SeasonMenu Button.ghost">
             <Setter Property="Foreground" Value="White" />
+        </Style>
+        <Style Selector="Border#SeasonMenu Button.ghost:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#1FFFFFFF" />
+        </Style>
+        <Style Selector="Border#SeasonMenu Button.ghost:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#14FFFFFF" />
+        </Style>
+
+        <!-- Скриншоты: крестик и светлая рамка — только при наведении на миниатюру -->
+        <Style Selector="Border.thumb">
+            <Setter Property="BorderBrush" Value="Transparent" />
+        </Style>
+        <Style Selector="Grid.shot Button.shotdel">
+            <Setter Property="Opacity" Value="0" />
+        </Style>
+        <Style Selector="Grid.shot:pointerover Button.shotdel">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <!-- С клавиатуры крестик тоже должен быть виден, а не только рамка фокуса -->
+        <Style Selector="Grid.shot Button.shotdel:focus-visible">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Grid.shot:pointerover Border.thumb">
+            <Setter Property="BorderBrush" Value="#B3FFFFFF" />
+        </Style>
+
+        <!-- Плитки «Похожие игры» -->
+        <Style Selector="Border.cover">
+            <Setter Property="BorderBrush" Value="Transparent" />
+        </Style>
+        <Style Selector="Button.tile TextBlock">
+            <Setter Property="Foreground" Value="#E6FFFFFF" />
+        </Style>
+        <Style Selector="Button.tile:pointerover TextBlock">
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+        <Style Selector="Button.tile:pointerover Border.cover">
+            <Setter Property="BorderBrush" Value="#B3FFFFFF" />
         </Style>
     </Window.Styles>
 
@@ -87,8 +245,19 @@
              который пересчитывался на каждой перерисовке окна). Размытая копия
              уже обрезана как UniformToFill, поэтому растягивается через Fill.
              Точки градиента маски пересчитывает MainWindow.UpdateBlurMask:
-             у живого BlurEffect маска растягивалась на поля эффекта (±49 DIP). -->
+             у живого BlurEffect маска растягивалась на поля эффекта (±49 DIP).
+             Диагональный градиент — только для игр без арта и пока арт грузится:
+             под артом его не рисуем вовсе (в режиме «процессором» это лишний проход). -->
         <Grid x:Name="BackgroundLayer">
+            <Border IsVisible="{Binding BackgroundImage, Converter={x:Static ac:ObjectConverters.IsNull}}">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="100%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#FF1C2533" Offset="0" />
+                        <GradientStop Color="#FF121821" Offset="0.5" />
+                        <GradientStop Color="#FF0B0E13" Offset="1" />
+                    </LinearGradientBrush>
+                </Border.Background>
+            </Border>
             <Image Source="{Binding BackgroundImage}"
                    Stretch="UniformToFill" />
             <Image x:Name="BlurLayerImage"
@@ -107,7 +276,7 @@
                 <LinearGradientBrush StartPoint="0%,100%" EndPoint="100%,0%">
                     <GradientStop Color="#E6000000" Offset="0" />
                     <GradientStop Color="#99000000" Offset="0.55" />
-                    <GradientStop Color="#1A000000" Offset="1" />
+                    <GradientStop Color="#33000000" Offset="1" />
                 </LinearGradientBrush>
             </Rectangle.Fill>
         </Rectangle>
@@ -129,13 +298,14 @@
                             HorizontalAlignment="Left"
                             Margin="10,0,0,0">
                     <Menu Background="Transparent"
-                          Margin="0,2,0,0">
+                          Margin="0"
+                          VerticalAlignment="Center">
                         <MenuItem FontSize="13">
                             <MenuItem.Header>
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <PathIcon Data="M10,4H4C2.89,4 2,4.89 2,6V18A2,2 0 0,0 4,20H20A2,2 0 0,0 22,18V8C22,6.89 21.1,6 20,6H12L10,4Z"
                                               Width="12" Height="12"
-                                              Foreground="#BFFFFFFF" />
+                                              Foreground="#B3FFFFFF" />
                                     <TextBlock Text="Файл" />
                                 </StackPanel>
                             </MenuItem.Header>
@@ -149,7 +319,7 @@
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <PathIcon Data="M12,15.5A3.5,3.5 0 0,1 8.5,12A3.5,3.5 0 0,1 12,8.5A3.5,3.5 0 0,1 15.5,12A3.5,3.5 0 0,1 12,15.5M19.43,12.97C19.47,12.65 19.5,12.33 19.5,12C19.5,11.67 19.47,11.34 19.43,11L21.54,9.37C21.73,9.22 21.78,8.95 21.66,8.73L19.66,5.27C19.54,5.05 19.27,4.96 19.05,5.05L16.56,6.05C16.04,5.66 15.5,5.32 14.87,5.07L14.5,2.42C14.46,2.18 14.25,2 14,2H10C9.75,2 9.54,2.18 9.5,2.42L9.13,5.07C8.5,5.32 7.96,5.66 7.44,6.05L4.95,5.05C4.73,4.96 4.46,5.05 4.34,5.27L2.34,8.73C2.21,8.95 2.27,9.22 2.46,9.37L4.57,11C4.53,11.34 4.5,11.67 4.5,12C4.5,12.33 4.53,12.65 4.57,12.97L2.46,14.63C2.27,14.78 2.21,15.05 2.34,15.27L4.34,18.73C4.46,18.95 4.73,19.03 4.95,18.95L7.44,17.94C7.96,18.34 8.5,18.68 9.13,18.93L9.5,21.58C9.54,21.82 9.75,22 10,22H14C14.25,22 14.46,21.82 14.5,21.58L14.87,18.93C15.5,18.67 16.04,18.34 16.56,17.94L19.05,18.95C19.27,19.03 19.54,18.95 19.66,18.73L21.66,15.27C21.78,15.05 21.73,14.78 21.54,14.63L19.43,12.97Z"
                                               Width="12" Height="12"
-                                              Foreground="#BFFFFFFF" />
+                                              Foreground="#B3FFFFFF" />
                                     <TextBlock Text="Сервис" />
                                 </StackPanel>
                             </MenuItem.Header>
@@ -157,18 +327,19 @@
                                       Command="{Binding OpenSettingsCommand}" />
                         </MenuItem>
                     </Menu>
-                    <Button Classes="ghost"
-                            FontSize="13" Padding="10,6"
-                            VerticalAlignment="Top" Margin="0,2,0,0"
+                    <Button Classes="ghost menubtn"
+                            FontSize="13" Padding="10,6" CornerRadius="4"
+                            VerticalAlignment="Center" Margin="0"
+                            Foreground="#E6FFFFFF"
                             Command="{Binding OpenStatisticsCommand}">
                         <StackPanel Orientation="Horizontal" Spacing="7">
                             <!-- Мини-иконка «график»: три столбика, верхний — акцент -->
                             <StackPanel Orientation="Horizontal" Spacing="2"
                                         VerticalAlignment="Center">
                                 <Border Width="3" Height="4"  VerticalAlignment="Bottom"
-                                        CornerRadius="1" Background="#99FFFFFF" />
+                                        CornerRadius="1" Background="#B3FFFFFF" />
                                 <Border Width="3" Height="8" VerticalAlignment="Bottom"
-                                        CornerRadius="1" Background="#99FFFFFF" />
+                                        CornerRadius="1" Background="#B3FFFFFF" />
                                 <Border Width="3" Height="12" VerticalAlignment="Bottom"
                                         CornerRadius="1" Background="#5E9E2F" />
                             </StackPanel>
@@ -177,28 +348,31 @@
                     </Button>
                 </StackPanel>
 
-                <StackPanel Grid.Column="1"
+                <!-- Кнопки окна вплотную к краю: в развёрнутом окне «Закрыть» стоит в углу экрана.
+                     Ресайз-грипы обходят эту полосу (MainWindow.UpdateGripInsets). -->
+                <StackPanel x:Name="WindowButtons"
+                            Grid.Column="1"
                             Orientation="Horizontal"
                             VerticalAlignment="Stretch"
-                            Margin="0,0,8,0">
+                            Margin="0">
                     <Button Classes="winbtn"
                             ToolTip.Tip="Свернуть"
                             Click="OnMinimizeClicked">
-                        <Border Width="10" Height="1.5" Background="#BFFFFFFF" />
+                        <Border Width="10" Height="1.5" Background="{Binding $parent[Button].Foreground}" />
                     </Button>
                     <Button x:Name="MaximizeButton" Classes="winbtn"
                             ToolTip.Tip="Развернуть / восстановить"
                             Click="OnMaximizeClicked">
                         <Grid Width="12" Height="12">
                             <Border x:Name="MaxIconBox" Width="10" Height="10"
-                                    BorderBrush="#BFFFFFFF" BorderThickness="1.5" />
+                                    BorderBrush="{Binding $parent[Button].Foreground}" BorderThickness="1.5" />
                             <Grid x:Name="MaxIconRestore" IsVisible="False">
                                 <Border Width="8" Height="8"
                                         HorizontalAlignment="Right" VerticalAlignment="Top"
-                                        BorderBrush="#BFFFFFFF" BorderThickness="1.5" />
+                                        BorderBrush="{Binding $parent[Button].Foreground}" BorderThickness="1.5" />
                                 <Border Width="8" Height="8"
                                         HorizontalAlignment="Left" VerticalAlignment="Bottom"
-                                        BorderBrush="#BFFFFFFF" BorderThickness="1.5"
+                                        BorderBrush="{Binding $parent[Button].Foreground}" BorderThickness="1.5"
                                         Background="#14171C" />
                             </Grid>
                         </Grid>
@@ -212,20 +386,30 @@
                 </StackPanel>
             </Grid>
 
-            <!-- Контентная зона: эталон 1440x780, масштабируется пропорционально.
+            <!-- Контентная зона: эталон 1440x750, масштабируется пропорционально.
                  Top/Center — свободное место остаётся снизу и по бокам
                  (там виден арт), контент никогда не «провисает» по вертикали. -->
             <Viewbox x:Name="ContentViewbox"
                      Grid.Row="1" Stretch="Uniform" StretchDirection="Both"
                      VerticalAlignment="Top" HorizontalAlignment="Center">
-            <Grid Width="1440" Height="780" ColumnDefinitions="280,*">
+            <Grid Width="1440" Height="750" ColumnDefinitions="280,*">
 
             <!-- Левая колонка: поиск + список -->
-            <DockPanel Grid.Column="0" Background="Transparent" Margin="14,16,4,16">
+            <DockPanel Grid.Column="0" Background="Transparent" Margin="14,14,4,24">
                 <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+                    <!-- Padding: текст на одной линии с «А–Я» справа.
+                         TextControlPlaceholderOpacity=1 — Fluent иначе гасит подсказку вдвое. -->
                     <TextBox Grid.Column="0" Classes="underline"
-                             PlaceholderText="Поиск..."
-                             Text="{Binding SearchText}" />
+                             Padding="2,6.5,2,4.5"
+                             PlaceholderText="Поиск…"
+                             PlaceholderForeground="#99FFFFFF"
+                             Text="{Binding SearchText}">
+                        <TextBox.Resources>
+                            <x:Double x:Key="TextControlPlaceholderOpacity">1</x:Double>
+                        </TextBox.Resources>
+                    </TextBox>
+                    <!-- В открытом списке — полные подписи (попап не масштабируется
+                         Viewbox'ом, поэтому шрифт крупнее), в поле — короткая форма -->
                     <ComboBox Grid.Column="1"
                               Classes="underline"
                               FontSize="12"
@@ -237,24 +421,29 @@
                               SelectedItem="{Binding SelectedSort}">
                         <ComboBox.ItemTemplate>
                             <DataTemplate x:DataType="vm:SortOption">
-                                <TextBlock Text="{Binding Short}" FontSize="12" />
+                                <TextBlock Text="{Binding Label}" FontSize="14" />
                             </DataTemplate>
                         </ComboBox.ItemTemplate>
+                        <ComboBox.SelectionBoxItemTemplate>
+                            <DataTemplate x:DataType="vm:SortOption">
+                                <TextBlock Text="{Binding Short}" FontSize="12" />
+                            </DataTemplate>
+                        </ComboBox.SelectionBoxItemTemplate>
                     </ComboBox>
                 </Grid>
 
                 <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
                     <RadioButton Classes="filter" GroupName="StatusFilter" Content="Все"
-                                 Margin="0,0,4,0"
+                                 Margin="0,0,7,0"
                                  IsChecked="{Binding StatusFilter, Converter={StaticResource Eq}, ConverterParameter={x:Null}}" />
                     <RadioButton Classes="filter" GroupName="StatusFilter" Content="Играю"
-                                 Margin="0,0,4,0"
+                                 Margin="0,0,7,0"
                                  IsChecked="{Binding StatusFilter, Converter={StaticResource Eq}, ConverterParameter={x:Static models:GameStatus.Playing}}" />
                     <RadioButton Classes="filter" GroupName="StatusFilter" Content="Пройдено"
-                                 Margin="0,0,4,0"
+                                 Margin="0,0,7,0"
                                  IsChecked="{Binding StatusFilter, Converter={StaticResource Eq}, ConverterParameter={x:Static models:GameStatus.Completed}}" />
                     <RadioButton Classes="filter" GroupName="StatusFilter" Content="Брошено"
-                                 Margin="0,0,4,0"
+                                 Margin="0,0,7,0"
                                  IsChecked="{Binding StatusFilter, Converter={StaticResource Eq}, ConverterParameter={x:Static models:GameStatus.Dropped}}" />
                     <RadioButton Classes="filter" GroupName="StatusFilter" Content="Не начато"
                                  Margin="0,0,0,0"
@@ -274,11 +463,11 @@
                                 <Run Text="Тег: " Foreground="#B3FFFFFF" />
                                 <Run Text="{Binding TagFilter.Name, Mode=OneWay}" Foreground="White" />
                             </TextBlock>
-                            <Button Classes="ghost" Padding="4,0"
+                            <Button Classes="ghost chipx"
                                     ToolTip.Tip="Снять фильтр по тегу"
                                     Command="{Binding ClearTagFilterCommand}">
                                 <PathIcon Data="{x:Static h:IconPack.Close}"
-                                          Width="7" Height="7" />
+                                          Width="8" Height="8" />
                             </Button>
                         </StackPanel>
                     </Border>
@@ -293,11 +482,11 @@
                                 <Run Text="Автор: " Foreground="#B3FFFFFF" />
                                 <Run Text="{Binding AuthorFilter, Mode=OneWay}" Foreground="White" />
                             </TextBlock>
-                            <Button Classes="ghost" Padding="4,0"
+                            <Button Classes="ghost chipx"
                                     ToolTip.Tip="Снять фильтр по автору"
                                     Command="{Binding ClearAuthorFilterCommand}">
                                 <PathIcon Data="{x:Static h:IconPack.Close}"
-                                          Width="7" Height="7" />
+                                          Width="8" Height="8" />
                             </Button>
                         </StackPanel>
                     </Border>
@@ -312,11 +501,11 @@
                                 <Run Text="Движок: " Foreground="#B3FFFFFF" />
                                 <Run Text="{Binding EngineFilter, Mode=OneWay, Converter={StaticResource EngineText}}" Foreground="White" />
                             </TextBlock>
-                            <Button Classes="ghost" Padding="4,0"
+                            <Button Classes="ghost chipx"
                                     ToolTip.Tip="Снять фильтр по движку"
                                     Command="{Binding ClearEngineFilterCommand}">
                                 <PathIcon Data="{x:Static h:IconPack.Close}"
-                                          Width="7" Height="7" />
+                                          Width="8" Height="8" />
                             </Button>
                         </StackPanel>
                     </Border>
@@ -331,11 +520,11 @@
                                 <Run Text="Статус: " Foreground="#B3FFFFFF" />
                                 <Run Text="{Binding DevStatusFilter, Mode=OneWay, Converter={StaticResource DevStatusText}}" Foreground="White" />
                             </TextBlock>
-                            <Button Classes="ghost" Padding="4,0"
+                            <Button Classes="ghost chipx"
                                     ToolTip.Tip="Снять фильтр по статусу разработки"
                                     Command="{Binding ClearDevStatusFilterCommand}">
                                 <PathIcon Data="{x:Static h:IconPack.Close}"
-                                          Width="7" Height="7" />
+                                          Width="8" Height="8" />
                             </Button>
                         </StackPanel>
                     </Border>
@@ -350,11 +539,11 @@
                                 <Run Text="Жанр: " Foreground="#B3FFFFFF" />
                                 <Run Text="{Binding GenreFilter, Mode=OneWay}" Foreground="White" />
                             </TextBlock>
-                            <Button Classes="ghost" Padding="4,0"
+                            <Button Classes="ghost chipx"
                                     ToolTip.Tip="Снять фильтр по жанру"
                                     Command="{Binding ClearGenreFilterCommand}">
                                 <PathIcon Data="{x:Static h:IconPack.Close}"
-                                          Width="7" Height="7" />
+                                          Width="8" Height="8" />
                             </Button>
                         </StackPanel>
                     </Border>
@@ -372,12 +561,15 @@
                                         Background="Transparent"
                                         Classes="gameRow"
                                         Classes.uninstalled="{Binding !IsInstalled}">
-                                <!-- Зелёная полоса слева у выделенного элемента -->
-                                <Border Width="3" Background="#5E9E2F"
-                                        CornerRadius="2"
-                                        Margin="-6,0,-4,0"
-                                        VerticalAlignment="Stretch"
-                                        IsVisible="{Binding $parent[ListBoxItem].IsSelected}" />
+                                <!-- Зелёная полоса слева у выделенного элемента: ширина 3 и поле −4 → 0 DIP в раскладке,
+                                     рисуется 3×24 по левому краю строки — выбор ничего не сдвигает.
+                                     Цвет — из стиля ListBoxItem:selected Border.selbar (без локального фона). -->
+                                <Border Classes="selbar"
+                                        Width="3"
+                                        CornerRadius="1.5"
+                                        Margin="0,4,-4,4"
+                                        HorizontalAlignment="Left"
+                                        VerticalAlignment="Stretch" />
                                 <StackPanel.ContextMenu>
                                     <ContextMenu>
                                         <MenuItem Header="Запустить"
@@ -427,13 +619,14 @@
                 <!-- Шапка: заголовок + строка управления (одиночный выбор) -->
                 <StackPanel Grid.Row="0"
                             Background="Transparent"
-                            Margin="40,26,40,0"
+                            Margin="40,20,40,0"
                             Spacing="8"
                             IsVisible="{Binding IsSingleSelect}">
 
                     <TextBlock Text="{Binding SelectedGame.Title}"
                                FontSize="38" FontWeight="Bold" Foreground="White"
-                               TextWrapping="Wrap" />
+                               TextWrapping="Wrap" MaxLines="2"
+                               TextTrimming="CharacterEllipsis" LineHeight="44" />
 
                     <!-- Жанры — чипы под заголовком -->
                     <ItemsControl ItemsSource="{Binding SelectedGameGenres}"
@@ -445,13 +638,14 @@
                         </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="x:String">
-                                <Button Classes="ghost" Padding="0" Margin="0,0,8,0"
+                                <!-- Контур и подсветка при наведении — из стилей Button.chip -->
+                                <Button Classes="ghost chip" Padding="0" Margin="0,0,8,0"
                                         ToolTip.Tip="Показать все игры этого жанра"
                                         Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).FilterByGenreCommand}"
                                         CommandParameter="{Binding}">
-                                    <Border BorderBrush="#59FFFFFF" BorderThickness="1"
-                                            CornerRadius="4" Padding="9,2">
-                                        <TextBlock Text="{Binding}" FontSize="11"
+                                    <Border BorderThickness="1"
+                                            CornerRadius="4" Padding="10,3">
+                                        <TextBlock Text="{Binding}" FontSize="12"
                                                    Foreground="#E6FFFFFF" />
                                     </Border>
                                 </Button>
@@ -463,11 +657,16 @@
                     <Grid ColumnDefinitions="Auto,*" Margin="0,8,0,0">
                         <StackPanel Orientation="Horizontal" Spacing="10"
                                     VerticalAlignment="Center">
+                            <!-- Отключённая кнопка объясняет причину во всплывающей подсказке;
+                                 .running — отдельный вид «уже запущена» -->
                             <Button x:Name="PlayButton" Classes="play"
+                                    Classes.running="{Binding IsSelectedGameRunning}"
+                                    ToolTip.ShowOnDisabled="True"
+                                    ToolTip.Tip="{Binding PlayDisabledReason}"
                                     Content="{Binding PlayButtonText}"
                                     Command="{Binding PlayCommand}"
                                     CommandParameter="{Binding SelectedGame}" />
-                            <Button Classes="ghost"
+                            <Button Classes="ghost iconbtn"
                                     Width="44" MinHeight="40" Padding="0"
                                     VerticalContentAlignment="Center"
                                     HorizontalContentAlignment="Center"
@@ -485,18 +684,22 @@
                                    PlacementTarget="#PlayButton"
                                    Placement="Bottom"
                                    VerticalOffset="4">
+                                <!-- Попап — отдельное окно без прозрачности: фон непрозрачный.
+                                     Viewbox его не масштабирует, поэтому пункты — 14 px. -->
                                 <Border x:Name="SeasonMenu"
-                                        Background="#E611141B"
-                                        BorderBrush="#33FFFFFF" BorderThickness="1"
+                                        Background="#FF161A21"
+                                        BorderBrush="#2EFFFFFF" BorderThickness="1"
                                         CornerRadius="8"
-                                        Padding="6" MinWidth="220">
+                                        Padding="4" MinWidth="220">
                                     <ItemsControl ItemsSource="{Binding LaunchOptions}">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate x:DataType="vm:LaunchOption">
                                                 <Button Classes="ghost"
                                                         Content="{Binding Label}"
-                                                        Margin="0,2"
+                                                        Margin="0,1"
                                                         Padding="12,8"
+                                                        FontSize="14"
+                                                        CornerRadius="6"
                                                         HorizontalAlignment="Stretch"
                                                         HorizontalContentAlignment="Left"
                                                         IsEnabled="{Binding Available}"
@@ -520,8 +723,8 @@
                                           Foreground="#BFFFFFFF" />
                                 <StackPanel Spacing="1">
                                     <TextBlock Text="Последний запуск"
-                                               FontSize="12" Foreground="#99FFFFFF" />
-                                    <TextBlock FontSize="14" Foreground="#E8FFFFFF"
+                                               FontSize="12" Foreground="#B3FFFFFF" />
+                                    <TextBlock FontSize="15" FontWeight="Medium" Foreground="#F2FFFFFF"
                                                Text="{Binding SelectedGameLastPlayed, StringFormat='{}{0:dd.MM.yyyy}', TargetNullValue='Никогда'}" />
                                 </StackPanel>
                             </StackPanel>
@@ -531,8 +734,8 @@
                                           Foreground="#BFFFFFFF" />
                                 <StackPanel Spacing="1">
                                     <TextBlock Text="Время в игре"
-                                               FontSize="12" Foreground="#99FFFFFF" />
-                                    <TextBlock FontSize="14" Foreground="#E8FFFFFF"
+                                               FontSize="12" Foreground="#B3FFFFFF" />
+                                    <TextBlock FontSize="15" FontWeight="Medium" Foreground="#F2FFFFFF"
                                                Text="{Binding SelectedGamePlayTimeSeconds, Converter={StaticResource PlayTime}}" />
                                 </StackPanel>
                             </StackPanel>
@@ -542,8 +745,8 @@
                                           Foreground="#BFFFFFFF" />
                                 <StackPanel Spacing="1">
                                     <TextBlock Text="Статус"
-                                               FontSize="12" Foreground="#99FFFFFF" />
-                                    <TextBlock FontSize="14" Foreground="#E8FFFFFF"
+                                               FontSize="12" Foreground="#B3FFFFFF" />
+                                    <TextBlock FontSize="15" FontWeight="Medium" Foreground="#F2FFFFFF"
                                                Text="{Binding SelectedGameStatus, Converter={StaticResource GameStatusText}}" />
                                 </StackPanel>
                             </StackPanel>
@@ -556,37 +759,39 @@
                                           Foreground="#BFFFFFFF" />
                                 <StackPanel Spacing="1">
                                     <TextBlock Text="Оценка"
-                                               FontSize="12" Foreground="#99FFFFFF" />
+                                               FontSize="12" Foreground="#B3FFFFFF" />
+                                    <!-- Отрицательные поля: высота блока (19) и положение точек
+                                         прежние, точки — вровень с подписью слева -->
                                     <StackPanel Orientation="Horizontal" Spacing="0"
-                                                Margin="0,2,0,0">
-                                        <Button Classes="ghost" Padding="5,2"
+                                                Margin="-5,-1,0,-4">
+                                        <Button Classes="ghost rate" Padding="5,5"
                                                 ToolTip.Tip="Понравилась"
                                                 Command="{Binding SetRatingCommand}"
                                                 CommandParameter="Good">
-                                            <Border Width="13" Height="13"
+                                            <Border Width="14" Height="14"
                                                     CornerRadius="7"
                                                     BorderBrush="#5E9E2F"
-                                                    BorderThickness="1.5"
+                                                    BorderThickness="2"
                                                     Background="{Binding SelectedRating, Converter={StaticResource RatingDotFill}, ConverterParameter=Good}" />
                                         </Button>
-                                        <Button Classes="ghost" Padding="5,2"
+                                        <Button Classes="ghost rate" Padding="5,5"
                                                 ToolTip.Tip="Нейтрально"
                                                 Command="{Binding SetRatingCommand}"
                                                 CommandParameter="Neutral">
-                                            <Border Width="13" Height="13"
+                                            <Border Width="14" Height="14"
                                                     CornerRadius="7"
-                                                    BorderBrush="#D9A514"
-                                                    BorderThickness="1.5"
+                                                    BorderBrush="#E0A33A"
+                                                    BorderThickness="2"
                                                     Background="{Binding SelectedRating, Converter={StaticResource RatingDotFill}, ConverterParameter=Neutral}" />
                                         </Button>
-                                        <Button Classes="ghost" Padding="5,2"
+                                        <Button Classes="ghost rate" Padding="5,5"
                                                 ToolTip.Tip="Не зашло"
                                                 Command="{Binding SetRatingCommand}"
                                                 CommandParameter="Bad">
-                                            <Border Width="13" Height="13"
+                                            <Border Width="14" Height="14"
                                                     CornerRadius="7"
                                                     BorderBrush="#A33B3B"
-                                                    BorderThickness="1.5"
+                                                    BorderThickness="2"
                                                     Background="{Binding SelectedRating, Converter={StaticResource RatingDotFill}, ConverterParameter=Bad}" />
                                         </Button>
                                     </StackPanel>
@@ -598,34 +803,35 @@
 
                 <!-- Тело: описание слева, теги справа.
                      Зазор описание→панель = 44, как у описания от списка игр -->
-                <Grid Grid.Row="1" ColumnDefinitions="*,360" Margin="40,18,40,0">
+                <Grid Grid.Row="1" ColumnDefinitions="*,360" Margin="40,14,40,24">
 
-                    <!-- Описание (стеклянный блок с прокруткой) + скриншоты + «Похожие» -->
+                    <!-- Описание (стеклянный блок с прокруткой) + скриншоты + «Похожие».
+                         Внутренняя ширина стеклянных блоков — 642 DIP. -->
                     <Grid Grid.Column="0" RowDefinitions="*,Auto,Auto" Margin="0,0,44,0">
                     <Border Grid.Row="0"
-                            Background="#33000000"
-                            CornerRadius="10"
-                            Padding="14,12"
+                            Classes="glass"
                             IsVisible="{Binding IsSingleSelect}">
-                        <ScrollViewer>
-                            <TextBlock Text="{Binding SelectedGame.Description}"
-                                       FontSize="13" Foreground="#D0D0D0"
-                                       LineHeight="20"
-                                       TextWrapping="Wrap" />
-                        </ScrollViewer>
+                        <Panel>
+                            <ScrollViewer>
+                                <TextBlock Text="{Binding SelectedGame.Description}"
+                                           FontSize="14" Foreground="#E6FFFFFF"
+                                           LineHeight="22"
+                                           TextWrapping="Wrap" />
+                            </ScrollViewer>
+                            <TextBlock Text="Описание не добавлено"
+                                       FontSize="14" Foreground="#99FFFFFF"
+                                       IsVisible="{Binding SelectedGame.Description, Converter={x:Static ac:StringConverters.IsNullOrEmpty}}" />
+                        </Panel>
                     </Border>
 
-                    <!-- Скриншоты (F12 в игре): файлы из screenshots/<игра>/. -->
+                    <!-- Скриншоты (F12 в игре): файлы из screenshots/<игра>/.
+                         Три миниатюры 206×116 целиком (3×206 + 2×10 = 638 из 642). -->
                     <Border Grid.Row="1"
-                            Background="#33000000"
-                            CornerRadius="10"
-                            Padding="14,12"
-                            Margin="0,16,0,0"
+                            Classes="glass"
+                            Margin="0,14,0,0"
                             IsVisible="{Binding HasScreenshots}">
                         <StackPanel Spacing="10">
-                            <TextBlock Text="СКРИНШОТЫ"
-                                       FontSize="12" Foreground="#99FFFFFF"
-                                       FontWeight="Bold" />
+                            <TextBlock Classes="section" Text="СКРИНШОТЫ" />
                             <Grid>
                                 <ScrollViewer Name="ShotsScroll"
                                               HorizontalScrollBarVisibility="Hidden"
@@ -638,14 +844,17 @@
                                         </ItemsControl.ItemsPanel>
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate x:DataType="vm:ScreenshotItem">
-                                                <Grid>
+                                                <Grid Classes="shot">
                                                     <Button Classes="ghost" Padding="0"
                                                             ToolTip.Tip="Открыть скриншот"
                                                             Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).OpenScreenshotCommand}"
                                                             CommandParameter="{Binding Path}">
-                                                        <Border Width="240" Height="135"
+                                                        <!-- Рамка: прозрачная, при наведении светлая (стиль Grid.shot) -->
+                                                        <Border Classes="thumb"
+                                                                Width="206" Height="116"
                                                                 CornerRadius="6"
                                                                 ClipToBounds="True"
+                                                                BorderThickness="1"
                                                                 Background="#22FFFFFF">
                                                             <Image Stretch="UniformToFill"
                                                                    Source="{Binding Thumbnail}" />
@@ -659,7 +868,7 @@
                                                             Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).DeleteScreenshotCommand}"
                                                             CommandParameter="{Binding Path}">
                                                         <PathIcon Data="{x:Static h:IconPack.Close}"
-                                                                  Width="8" Height="8" />
+                                                                  Width="9" Height="9" />
                                                     </Button>
                                                 </Grid>
                                             </DataTemplate>
@@ -690,15 +899,11 @@
 
                     <!-- Похожие игры: плитки 9:10, подбор по общим тегам/жанрам -->
                     <Border Grid.Row="2"
-                            Background="#33000000"
-                            CornerRadius="10"
-                            Padding="14,12"
-                            Margin="0,16,0,0"
+                            Classes="glass"
+                            Margin="0,14,0,0"
                             IsVisible="{Binding ShowSimilarGames}">
                         <StackPanel Spacing="10">
-                            <TextBlock Text="ПОХОЖИЕ ИГРЫ"
-                                       FontSize="12" Foreground="#99FFFFFF"
-                                       FontWeight="Bold" />
+                            <TextBlock Classes="section" Text="ПОХОЖИЕ ИГРЫ" />
                             <ItemsControl ItemsSource="{Binding SimilarGames}">
                                 <ItemsControl.ItemsPanel>
                                     <ItemsPanelTemplate>
@@ -707,13 +912,18 @@
                                 </ItemsControl.ItemsPanel>
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate x:DataType="models:Game">
-                                        <Button Classes="ghost" Padding="0"
+                                        <!-- Цвет подписи и рамка обложки при наведении — стили Button.tile -->
+                                        <Button Classes="ghost tile" Padding="0"
+                                                VerticalAlignment="Top"
+                                                ToolTip.Tip="{Binding Title}"
                                                 Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SelectSimilarCommand}"
                                                 CommandParameter="{Binding}">
                                             <StackPanel Width="99" Spacing="6">
-                                                <Border Height="110"
+                                                <Border Classes="cover"
+                                                        Height="110"
                                                         Background="#22FFFFFF"
-                                                        CornerRadius="8"
+                                                        CornerRadius="6"
+                                                        BorderThickness="1"
                                                         ClipToBounds="True">
                                                     <Grid>
                                                         <PathIcon Data="{x:Static h:IconPack.Image}"
@@ -726,8 +936,9 @@
                                                     </Grid>
                                                 </Border>
                                                 <TextBlock Text="{Binding Title}"
-                                                           FontSize="11"
-                                                           Foreground="#CCFFFFFF"
+                                                           FontSize="12"
+                                                           TextWrapping="Wrap" MaxLines="2" LineHeight="15"
+                                                           TextAlignment="Center"
                                                            HorizontalAlignment="Center"
                                                            TextTrimming="CharacterEllipsis" />
                                             </StackPanel>
@@ -746,116 +957,119 @@
                                 Spacing="8"
                                 IsVisible="{Binding IsEmpty}">
                         <TextBlock Text="{Binding EmptyStateText}"
-                                   FontSize="20" FontWeight="SemiBold" Foreground="#CCFFFFFF"
+                                   FontSize="18" FontWeight="SemiBold" Foreground="#E6FFFFFF"
                                    TextAlignment="Center" TextWrapping="Wrap" MaxWidth="480" />
+                        <TextBlock Text="{Binding EmptyStateHint}"
+                                   FontSize="13" Foreground="#99FFFFFF"
+                                   TextAlignment="Center" TextWrapping="Wrap" MaxWidth="420" />
                     </StackPanel>
 
                     <!-- Правая часть: подробная информация + метки (только чтение) -->
+                    <!-- VerticalAlignment=Top: ScrollViewer иначе растягивает панель
+                         до низа окна, и рамка обводит пустоту под содержимым -->
                     <ScrollViewer Grid.Column="1">
-                        <Border Background="#33000000"
-                                CornerRadius="10"
-                                Padding="16,14"
+                        <Border Classes="glass"
+                                VerticalAlignment="Top"
                                 IsVisible="{Binding IsSingleSelect}">
                         <StackPanel Background="Transparent" Spacing="14">
 
-                            <StackPanel Spacing="8">
-                                <TextBlock Text="ПОДРОБНАЯ ИНФОРМАЦИЯ"
-                                           FontSize="12" Foreground="#99FFFFFF"
-                                           FontWeight="Bold" />
-                                <Grid ColumnDefinitions="18,Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+                            <StackPanel Spacing="10">
+                                <TextBlock Classes="section" Text="ПОДРОБНАЯ ИНФОРМАЦИЯ" />
+                                <!-- Значения Разработчик/Движок/Статус разработки — ссылки-фильтры (Button.link) -->
+                                <Grid ColumnDefinitions="20,Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+                                      RowSpacing="5">
                                     <PathIcon Data="{x:Static h:IconPack.Account}"
-                                              Width="11" Height="11" Foreground="#99FFFFFF"
-                                              VerticalAlignment="Center" Margin="0,0,0,2" />
+                                              Width="12" Height="12" Foreground="#B3FFFFFF"
+                                              VerticalAlignment="Center" />
                                     <TextBlock Grid.Column="1" Text="Разработчик"
-                                               FontSize="12" Foreground="#99FFFFFF"
-                                               Margin="0,0,20,2" />
-                                    <Button Grid.Column="2" Classes="ghost" Padding="0"
+                                               FontSize="13" Foreground="#B3FFFFFF"
+                                               Margin="0,0,16,0" />
+                                    <Button Grid.Column="2" Classes="ghost link" Padding="0"
                                             HorizontalAlignment="Left" HorizontalContentAlignment="Left"
-                                            VerticalAlignment="Top" Margin="0,0,0,2"
+                                            VerticalAlignment="Top"
                                             ToolTip.Tip="Показать все игры этого разработчика"
                                             IsEnabled="{Binding SelectedGame.Author, Converter={x:Static ac:StringConverters.IsNotNullOrEmpty}}"
                                             Command="{Binding FilterByAuthorCommand}"
                                             CommandParameter="{Binding SelectedGame.Author}">
-                                        <TextBlock Text="{Binding SelectedGame.Author, Mode=OneWay, TargetNullValue='—'}"
-                                                   FontSize="12" Foreground="#E6FFFFFF"
+                                        <TextBlock Text="{Binding SelectedGameAuthorText}"
+                                                   FontSize="13"
                                                    TextWrapping="Wrap" />
                                     </Button>
                                     <PathIcon Grid.Row="1" Data="{x:Static h:IconPack.Cog}"
-                                              Width="11" Height="11" Foreground="#99FFFFFF"
-                                              VerticalAlignment="Center" Margin="0,0,0,2" />
+                                              Width="12" Height="12" Foreground="#B3FFFFFF"
+                                              VerticalAlignment="Center" />
                                     <TextBlock Grid.Row="1" Grid.Column="1" Text="Движок"
-                                               FontSize="12" Foreground="#99FFFFFF"
-                                               Margin="0,0,20,2" />
-                                    <Button Grid.Row="1" Grid.Column="2" Classes="ghost" Padding="0"
+                                               FontSize="13" Foreground="#B3FFFFFF"
+                                               Margin="0,0,16,0" />
+                                    <Button Grid.Row="1" Grid.Column="2" Classes="ghost link" Padding="0"
                                             HorizontalAlignment="Left" HorizontalContentAlignment="Left"
-                                            VerticalAlignment="Top" Margin="0,0,0,2"
+                                            VerticalAlignment="Top"
                                             ToolTip.Tip="Показать все игры на этом движке"
                                             Command="{Binding FilterByEngineCommand}"
                                             CommandParameter="{Binding SelectedGame.EngineType}">
                                         <TextBlock Text="{Binding SelectedGame.EngineType, Mode=OneWay, Converter={StaticResource EngineText}}"
-                                                   FontSize="12" Foreground="#E6FFFFFF" />
+                                                   FontSize="13" />
                                     </Button>
                                     <PathIcon Grid.Row="2" Data="{x:Static h:IconPack.TrendingUp}"
-                                              Width="11" Height="11" Foreground="#99FFFFFF"
-                                              VerticalAlignment="Center" Margin="0,0,0,2" />
+                                              Width="12" Height="12" Foreground="#B3FFFFFF"
+                                              VerticalAlignment="Center" />
                                     <TextBlock Grid.Row="2" Grid.Column="1" Text="Статус разработки"
-                                               FontSize="12" Foreground="#99FFFFFF"
-                                               Margin="0,0,20,2" />
-                                    <Button Grid.Row="2" Grid.Column="2" Classes="ghost" Padding="0"
+                                               FontSize="13" Foreground="#B3FFFFFF"
+                                               Margin="0,0,16,0" />
+                                    <Button Grid.Row="2" Grid.Column="2" Classes="ghost link" Padding="0"
                                             HorizontalAlignment="Left" HorizontalContentAlignment="Left"
-                                            VerticalAlignment="Top" Margin="0,0,0,2"
+                                            VerticalAlignment="Top"
                                             ToolTip.Tip="Показать все игры с этим статусом разработки"
                                             Command="{Binding FilterByDevStatusCommand}"
                                             CommandParameter="{Binding SelectedGame.DevStatus}">
                                         <TextBlock Text="{Binding SelectedGame.DevStatus, Mode=OneWay, Converter={StaticResource DevStatusText}}"
-                                                   FontSize="12" Foreground="#E6FFFFFF" />
+                                                   FontSize="13" />
                                     </Button>
                                     <PathIcon Grid.Row="3" Data="{x:Static h:IconPack.Tag}"
-                                              Width="11" Height="11" Foreground="#99FFFFFF"
-                                              VerticalAlignment="Center" Margin="0,0,0,2" />
+                                              Width="12" Height="12" Foreground="#B3FFFFFF"
+                                              VerticalAlignment="Center" />
                                     <TextBlock Grid.Row="3" Grid.Column="1" Text="Версия"
-                                               FontSize="12" Foreground="#99FFFFFF"
-                                               Margin="0,0,20,2" />
+                                               FontSize="13" Foreground="#B3FFFFFF"
+                                               Margin="0,0,16,0" />
                                     <TextBlock Grid.Row="3" Grid.Column="2"
                                                Text="{Binding SelectedGameVersion}"
-                                               FontSize="12" Foreground="#E6FFFFFF" />
+                                               FontSize="13" Foreground="#F2FFFFFF" />
                                     <PathIcon Grid.Row="4" Data="{x:Static h:IconPack.Scale}"
-                                              Width="11" Height="11" Foreground="#99FFFFFF"
-                                              VerticalAlignment="Center" Margin="0,0,0,2" />
+                                              Width="12" Height="12" Foreground="#B3FFFFFF"
+                                              VerticalAlignment="Center" />
                                     <TextBlock Grid.Row="4" Grid.Column="1" Text="Размер"
-                                               FontSize="12" Foreground="#99FFFFFF"
-                                               Margin="0,0,20,2" />
+                                               FontSize="13" Foreground="#B3FFFFFF"
+                                               Margin="0,0,16,0" />
                                     <TextBlock Grid.Row="4" Grid.Column="2"
                                                Text="{Binding SelectedGameSize}"
-                                               FontSize="12" Foreground="#E6FFFFFF" />
+                                               FontSize="13" Foreground="#F2FFFFFF" />
                                     <PathIcon Grid.Row="5" Data="{x:Static h:IconPack.Download}"
-                                              Width="11" Height="11" Foreground="#99FFFFFF"
-                                              VerticalAlignment="Center" Margin="0,0,0,2" />
+                                              Width="12" Height="12" Foreground="#B3FFFFFF"
+                                              VerticalAlignment="Center" />
                                     <TextBlock Grid.Row="5" Grid.Column="1" Text="Установлена"
-                                               FontSize="12" Foreground="#99FFFFFF"
-                                               Margin="0,0,20,2" />
+                                               FontSize="13" Foreground="#B3FFFFFF"
+                                               Margin="0,0,16,0" />
                                     <TextBlock Grid.Row="5" Grid.Column="2"
                                                Text="{Binding SelectedGameInstalledText}"
-                                               FontSize="12" Foreground="#E6FFFFFF" />
+                                               FontSize="13" Foreground="#F2FFFFFF" />
                                     <PathIcon Grid.Row="6" Data="{x:Static h:IconPack.Calendar}"
-                                              Width="11" Height="11" Foreground="#99FFFFFF"
+                                              Width="12" Height="12" Foreground="#B3FFFFFF"
                                               VerticalAlignment="Center" />
                                     <TextBlock Grid.Row="6" Grid.Column="1" Text="Добавлена"
-                                               FontSize="12" Foreground="#99FFFFFF"
-                                               Margin="0,0,20,0" />
+                                               FontSize="13" Foreground="#B3FFFFFF"
+                                               Margin="0,0,16,0" />
                                     <TextBlock Grid.Row="6" Grid.Column="2"
-                                               FontSize="12" Foreground="#E6FFFFFF"
+                                               FontSize="13" Foreground="#F2FFFFFF"
                                                Text="{Binding SelectedGame.AddedAt, StringFormat='{}{0:dd.MM.yyyy}', TargetNullValue='—'}" />
                                 </Grid>
                             </StackPanel>
 
                             <Rectangle Height="1" Fill="#1FFFFFFF" />
 
-                            <StackPanel Spacing="8">
-                                <TextBlock Text="МЕТКИ"
-                                           FontSize="12" Foreground="#99FFFFFF"
-                                           FontWeight="Bold" />
-                                <ItemsControl ItemsSource="{Binding SelectedGameTags}">
+                            <StackPanel Spacing="10">
+                                <TextBlock Classes="section" Text="МЕТКИ" />
+                                <ItemsControl ItemsSource="{Binding SelectedGameTags}"
+                                              IsVisible="{Binding !!SelectedGameTags.Count}">
                                     <ItemsControl.ItemsPanel>
                                         <ItemsPanelTemplate>
                                             <WrapPanel />
@@ -863,12 +1077,12 @@
                                     </ItemsControl.ItemsPanel>
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate x:DataType="models:Tag">
-                                            <Button Classes="ghost" Padding="0" Margin="0,0,6,6"
+                                            <!-- Фон пилюли и подсветка при наведении — стили Button.tagchip -->
+                                            <Button Classes="ghost tagchip" Padding="0" Margin="0,0,6,6"
                                                     ToolTip.Tip="Показать все игры с этим тегом"
                                                     Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).FilterByTagCommand}"
                                                     CommandParameter="{Binding}">
-                                                <Border Background="#40FFFFFF"
-                                                        CornerRadius="12"
+                                                <Border CornerRadius="12"
                                                         Padding="10,4">
                                                     <TextBlock Text="{Binding Name}"
                                                                FontSize="12"
@@ -878,6 +1092,9 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
+                                <TextBlock Text="Меток нет"
+                                           FontSize="13" Foreground="#99FFFFFF"
+                                           IsVisible="{Binding !SelectedGameTags.Count}" />
                             </StackPanel>
                         </StackPanel>
                         </Border>
@@ -889,9 +1106,13 @@
         </Grid>
 
         <!-- Невидимые края для ресайза (кастомный хром без системной рамки).
-             В maximized-режиме отключаются через IsHitTestVisible панели. -->
+             В maximized-режиме отключаются через IsHitTestVisible панели.
+             Верхний и правый грипы обходят полосу кнопок окна (отступы ставит
+             MainWindow.UpdateGripInsets): «Закрыть» занимает правый верхний угол,
+             поэтому углового грипа там нет, и клик по краю кнопки не начинает ресайз. -->
         <Panel x:Name="ResizeGrips">
-        <Border Height="5" VerticalAlignment="Top" HorizontalAlignment="Stretch"
+        <Border x:Name="GripNorth"
+                Height="5" VerticalAlignment="Top" HorizontalAlignment="Stretch"
                 Background="Transparent" Cursor="SizeNorthSouth" Tag="North"
                 PointerPressed="OnResizeEdgePointerPressed" />
         <Border Height="5" VerticalAlignment="Bottom" HorizontalAlignment="Stretch"
@@ -900,14 +1121,12 @@
         <Border Width="5" VerticalAlignment="Stretch" HorizontalAlignment="Left"
                 Background="Transparent" Cursor="SizeWestEast" Tag="West"
                 PointerPressed="OnResizeEdgePointerPressed" />
-        <Border Width="5" VerticalAlignment="Stretch" HorizontalAlignment="Right"
+        <Border x:Name="GripEast"
+                Width="5" VerticalAlignment="Stretch" HorizontalAlignment="Right"
                 Background="Transparent" Cursor="SizeWestEast" Tag="East"
                 PointerPressed="OnResizeEdgePointerPressed" />
         <Border Width="9" Height="9" HorizontalAlignment="Left" VerticalAlignment="Top"
                 Background="Transparent" Cursor="SizeAll" Tag="NorthWest"
-                PointerPressed="OnResizeEdgePointerPressed" />
-        <Border Width="9" Height="9" HorizontalAlignment="Right" VerticalAlignment="Top"
-                Background="Transparent" Cursor="SizeAll" Tag="NorthEast"
                 PointerPressed="OnResizeEdgePointerPressed" />
         <Border Width="9" Height="9" HorizontalAlignment="Left" VerticalAlignment="Bottom"
                 Background="Transparent" Cursor="SizeAll" Tag="SouthWest"

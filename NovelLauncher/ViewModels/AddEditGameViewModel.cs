@@ -52,6 +52,7 @@ public partial class AddEditGameViewModel : ViewModelBase
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SaveCommand))]
+    [NotifyPropertyChangedFor(nameof(SaveHint))]
     private string _title = string.Empty;
 
     [ObservableProperty]
@@ -506,6 +507,9 @@ public partial class AddEditGameViewModel : ViewModelBase
     private void Cancel() => CloseRequested?.Invoke(this, false);
 
     private bool CanSave => !string.IsNullOrWhiteSpace(Title);
+
+    /// <summary>Подсказка на неактивной «Сохранить»; null, когда сохранить можно.</summary>
+    public string? SaveHint => CanSave ? null : "Введите название игры";
 
     private async Task<string?> PickFileAsync(FilePickerFileType filter, string title, bool includeAll = false)
     {

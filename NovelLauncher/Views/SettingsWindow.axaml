@@ -2,14 +2,15 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:NovelLauncher.ViewModels"
         xmlns:h="using:NovelLauncher.Helpers"
+        xmlns:ac="using:Avalonia.Data.Converters"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-        mc:Ignorable="d" d:DesignWidth="500" d:DesignHeight="180"
+        mc:Ignorable="d" d:DesignWidth="520" d:DesignHeight="180"
         x:Class="NovelLauncher.Views.SettingsWindow"
         x:DataType="vm:SettingsViewModel"
         Title="Настройки"
         Icon="/Assets/logo.ico"
-        Width="500" SizeToContent="Height"
+        Width="520" SizeToContent="Height"
         CanResize="False"
         WindowDecorations="None"
         WindowStartupLocation="CenterOwner"
@@ -19,21 +20,22 @@
         <vm:SettingsViewModel />
     </Design.DataContext>
 
+    <!-- 1px-рамка вместо системной кромки безрамочного окна (без тени) -->
+    <Border BorderBrush="#2EFFFFFF" BorderThickness="1">
     <DockPanel>
 
         <!-- Шапка: заголовок + крестик; также область драга окна -->
         <Border DockPanel.Dock="Top"
                 Background="#FF101318"
                 BorderBrush="#14FFFFFF" BorderThickness="0,0,0,1"
-                Padding="18,10"
+                Padding="24,8,12,8"
                 PointerPressed="OnTitleBarPointerPressed">
             <DockPanel>
-                <Button DockPanel.Dock="Right" Classes="ghost"
-                        Padding="8,6"
+                <Button DockPanel.Dock="Right" Classes="winclose"
                         ToolTip.Tip="Закрыть"
                         Command="{Binding CancelCommand}">
                     <PathIcon Data="{x:Static h:IconPack.Close}"
-                              Width="9" Height="9" />
+                              Width="10" Height="10" />
                 </Button>
                 <TextBlock Text="Настройки"
                            FontSize="14" FontWeight="SemiBold"
@@ -42,44 +44,55 @@
             </DockPanel>
         </Border>
 
-    <StackPanel Margin="24" Spacing="14">
+    <StackPanel Margin="24" Spacing="22">
 
-        <StackPanel Spacing="6">
-            <TextBlock Classes="label" Text="Путь к renpy.exe (RenPy SDK)" />
+        <StackPanel Spacing="8">
+            <TextBlock Classes="section sm" Text="REN'PY SDK" />
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                <TextBox Text="{Binding RenPySdkPath}"
-                         IsReadOnly="True"
-                         Foreground="#CCFFFFFF" />
-                <Button Grid.Column="1" Content="Обзор..."
+                <Border Classes="pathwell"
+                        ToolTip.Tip="{Binding RenPySdkPath}"
+                        ToolTip.ServiceEnabled="{Binding RenPySdkPath, Converter={x:Static ac:StringConverters.IsNotNullOrEmpty}}">
+                    <Panel>
+                        <TextBlock Text="{Binding RenPySdkPath}" FontSize="13" />
+                        <TextBlock Classes="placeholder" Text="Не указан" FontSize="13"
+                                   IsVisible="{Binding RenPySdkPath, Converter={x:Static ac:StringConverters.IsNullOrEmpty}}" />
+                    </Panel>
+                </Border>
+                <Button Grid.Column="1" Classes="sec" Content="Обзор…"
+                        VerticalAlignment="Stretch"
                         Command="{Binding BrowseRenPyCommand}" />
             </Grid>
-            <TextBlock Classes="label"
-                       Text="Используется для запуска игр с движком RenPy_SDK"
+            <TextBlock Classes="hint"
+                       Text="Путь к renpy.exe — нужен для игр с движком «Ren'Py (SDK)»"
                        TextWrapping="Wrap" />
         </StackPanel>
 
-        <StackPanel Spacing="6">
-            <TextBlock Classes="label" Text="Отрисовка интерфейса" />
+        <StackPanel Spacing="8">
+            <TextBlock Classes="section sm" Text="ОТРИСОВКА ИНТЕРФЕЙСА" />
             <CheckBox IsChecked="{Binding SoftwareRendering}"
                       Content="Рисовать процессором, без видеокарты"
                       FontSize="13" />
-            <TextBlock Classes="label" TextWrapping="Wrap">
-                <Run Text="{Binding CurrentRenderingText, Mode=OneWay}" />
-                <Run Text="Включите, если после сна ноутбука лаунчер грузит процессор. Меньше памяти, но смена игр чуть медленнее. Применяется после перезапуска лаунчера." />
+            <!-- Отступ 28 = квадрат CheckBox 20 + зазор 8: текст под подписью флажка -->
+            <TextBlock Classes="hint" Margin="28,0,0,0" TextWrapping="Wrap">
+                <Run Text="{Binding CurrentRenderingText, Mode=OneWay}"
+                     FontWeight="SemiBold" Foreground="#E6FFFFFF" />
+                <Run Text="Включите, если после сна ноутбука лаунчер грузит процессор. Меньше памяти, но смена игр чуть медленнее. Применяется после перезапуска." />
             </TextBlock>
         </StackPanel>
 
         <StackPanel Orientation="Horizontal"
                     HorizontalAlignment="Right"
-                    Spacing="10"
-                    Margin="0,6,0,0">
-            <Button Classes="ghost" Content="Отмена"
-                    Padding="14,6" FontSize="13"
+                    Spacing="8"
+                    Margin="0,2,0,0">
+            <Button Classes="ghost dlg" Content="Отмена"
+                    IsCancel="True"
                     Command="{Binding CancelCommand}" />
             <Button Classes="accent" Content="Сохранить"
+                    IsDefault="True"
                     Command="{Binding SaveCommand}" />
         </StackPanel>
     </StackPanel>
 
     </DockPanel>
+    </Border>
 </Window>
