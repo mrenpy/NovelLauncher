@@ -29,6 +29,8 @@ public readonly record struct WindowBounds(int X, int Y, double Width, double He
 ///   --restore=normal|maximized  каким окно вернуть из свёрнутого/трея
 ///   --bounds=X,Y,W,H       положение и размер обычного окна
 ///   --attach=PID:GAMEID[:TICKS]  продолжить учёт времени запущенной игры (можно несколько)
+///   --recovery-count=N     какой это перезапуск подряд (защита от петли, см. HangWatchdog)
+///   --recovery-reason=…    почему перезапустились: ui-hang, render-errors, startup, rescue
 /// </summary>
 public sealed class StartupOptions
 {
@@ -36,6 +38,8 @@ public sealed class StartupOptions
 
     public int? RecoveredFromPid { get; private init; }
     public DateTime? RecoveredAtUtc { get; private init; }
+    public int RecoveryCount { get; private init; }
+    public string? RecoveryReason { get; private init; }
     public bool? SoftwareRenderingOverride { get; private init; }
     public StartWindowState Window { get; private init; }
     public StartWindowState RestoreTo { get; private init; } = StartWindowState.Maximized;
@@ -54,6 +58,8 @@ public sealed class StartupOptions
         var restore = StartWindowState.Maximized;
         WindowBounds? bounds = null;
         var attached = new List<AttachedGame>();
+        var recoveryCount = 0;
+        string? recoveryReason = null;
 
         foreach (var arg in args)
         {
@@ -68,6 +74,12 @@ public sealed class StartupOptions
                     break;
                 case "recovered-at" when long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ticks):
                     at = new DateTime(ticks, DateTimeKind.Utc);
+                    break;
+                case "recovery-count" when int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var count):
+                    recoveryCount = Math.Max(0, count);
+                    break;
+                case "recovery-reason":
+                    recoveryReason = value;
                     break;
                 case "render":
                     software = value.Equals("software", StringComparison.OrdinalIgnoreCase);
@@ -110,6 +122,8 @@ public sealed class StartupOptions
         {
             RecoveredFromPid = from,
             RecoveredAtUtc = at,
+            RecoveryCount = recoveryCount,
+            RecoveryReason = recoveryReason,
             SoftwareRenderingOverride = software,
             Window = window,
             RestoreTo = restore,
@@ -119,10 +133,33 @@ public sealed class StartupOptions
         return Current;
     }
 
-    /// <summary>Аргументы для перезапуска после сбоя отрисовки.</summary>
-    public static IEnumerable<string> RecoveryArgs(int currentPid, bool software, StartWindowState window,
-        StartWindowState restoreTo, WindowBounds? normalBounds, IEnumerable<AttachedGame> games)
+    /// <summary>
+    /// Пользователь запустил лаунчер, а прежний экземпляр завис и был закрыт
+    /// (reason = "rescue", Program.RescueHungInstance) или умер нештатно и оставил
+    /// идущие игры в logs\sessions.txt (reason = "orphan"): работаем как перезапуск
+    /// после сбоя — с его играми, но окно открываем как при обычном запуске.
+    /// </summary>
+    public static StartupOptions ForRescue(int previousPid, IReadOnlyList<AttachedGame> games, string reason)
     {
+        Current = new StartupOptions
+        {
+            RecoveredFromPid = previousPid,
+            RecoveredAtUtc = DateTime.UtcNow,
+            RecoveryCount = 0,
+            RecoveryReason = reason,
+            Window = StartWindowState.Default,
+            AttachedGames = games,
+        };
+        return Current;
+    }
+
+    /// <summary>Аргументы для аварийного перезапуска (см. HangWatchdog).</summary>
+    public static IEnumerable<string> RecoveryArgs(int currentPid, bool software, StartWindowState window,
+        StartWindowState restoreTo, WindowBounds? normalBounds, IEnumerable<AttachedGame> games,
+        int recoveryCount, string reason)
+    {
+        yield return FormattableString.Invariant($"--recovery-count={recoveryCount}");
+        yield return "--recovery-reason=" + reason;
         yield return FormattableString.Invariant($"--recovered-from={currentPid}");
         yield return FormattableString.Invariant($"--recovered-at={DateTime.UtcNow.Ticks}");
         yield return software ? "--render=software" : "--render=gpu";
@@ -150,6 +187,8 @@ public sealed class StartupOptions
             {
                 DataSource = PathHelper.DatabasePath,
                 Mode = SqliteOpenMode.ReadOnly,
+                // Читает и сторож зависаний в аварии — долго ждать занятую базу нельзя.
+                DefaultTimeout = 1,
             }.ToString());
             connection.Open();
             using var command = connection.CreateCommand();

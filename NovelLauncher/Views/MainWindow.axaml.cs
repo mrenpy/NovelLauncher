@@ -102,6 +102,13 @@ public partial class MainWindow : Window
             _opened = true;
             _viewportTimer.Stop();
             PushBackgroundViewport();
+
+            // Сторожу зависаний: хэндл окна (проверка WM_NULL, состояние без UI-потока)
+            // и снимок того, как вернуть окно после перезапуска.
+            if (TryGetPlatformHandle()?.Handle is { } hwnd)
+                Helpers.HangWatchdog.SetMainWindow(hwnd);
+            Helpers.HangWatchdog.SnapshotProvider = () =>
+                new Helpers.HangWatchdog.WindowSnapshot(CurrentStartState, RestoreState, NormalBounds);
         };
         if (this.FindControl<Grid>("BackgroundLayer") is { } backgroundLayer)
             backgroundLayer.SizeChanged += (_, _) =>
@@ -438,16 +445,6 @@ public partial class MainWindow : Window
         Hide();
     }
 
-    /// <summary>
-    /// Выход ради перезапуска (сбой отрисовки): без вопроса про запущенные игры —
-    /// игры не закрываются, новый экземпляр продолжит их учёт.
-    /// </summary>
-    public void PrepareExitForRestart()
-    {
-        _realExit = true;
-        _exitConfirmed = true;
-    }
-
     /// <summary>Реальный выход (меню трея «Выход» или «Файл → Выход»).</summary>
     public void RequestRealExit()
     {
@@ -476,7 +473,11 @@ public partial class MainWindow : Window
 
         if (_exitConfirmed || _exitDialogOpen
             || DataContext is not MainViewModel vm || !vm.HasRunningGames)
+        {
+            // Окно действительно закрывается — дальше выход приложения.
+            Helpers.HangWatchdog.BeginExit();
             return;
+        }
 
         e.Cancel = true;
         _ = ConfirmExitAsync(vm);

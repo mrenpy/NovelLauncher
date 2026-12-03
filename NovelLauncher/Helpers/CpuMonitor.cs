@@ -52,8 +52,17 @@ public static class CpuMonitor
             var now = DateTime.UtcNow;
             var cpu = p.TotalProcessorTime;
             var wall = (now - _lastSample).TotalSeconds;
-            var load = wall > 0 ? (cpu - _lastProcessCpu).TotalSeconds / wall : 0; // в долях одного ядра
             var threads = SnapshotThreads(p);
+            if (wall > Interval.TotalSeconds * 2)
+            {
+                // Между замерами был сон: деление на «стену» со сном занизило бы
+                // нагрузку и сбросило счётчик — начинаем отсчёт заново.
+                _lastProcessCpu = cpu;
+                _lastSample = now;
+                _lastThreads = threads;
+                return;
+            }
+            var load = wall > 0 ? (cpu - _lastProcessCpu).TotalSeconds / wall : 0; // в долях одного ядра
 
             _highMinutes = load >= Threshold ? _highMinutes + 1 : 0;
             if (_highMinutes >= SustainedMinutes && now - _lastReport >= ReportEvery)

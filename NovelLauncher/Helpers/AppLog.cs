@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
 using Avalonia.Logging;
 
 namespace NovelLauncher.Helpers;
@@ -47,7 +48,12 @@ public static class AppLog
             string? suffix = null;
             bool withStack;
 
-            lock (Lock)
+            // Не ждём лок дольше 2 с: лог пишет и сторож зависаний, ему нельзя
+            // застрять из-за того, что другой поток повис на записи в файл.
+            var taken = false;
+            Monitor.TryEnter(Lock, 2000, ref taken);
+            if (!taken) return;
+            try
             {
                 if (Seen.Count > 500) Seen.Clear(); // неделями копить ключи незачем
 
@@ -80,6 +86,10 @@ public static class AppLog
                 Directory.CreateDirectory(Dir);
                 RotateIfLarge();
                 File.AppendAllText(FilePath, line.ToString(), Encoding.UTF8);
+            }
+            finally
+            {
+                Monitor.Exit(Lock);
             }
 
 #if DEBUG

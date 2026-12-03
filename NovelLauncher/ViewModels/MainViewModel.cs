@@ -936,7 +936,10 @@ public partial class MainViewModel : ViewModelBase
         Process? process;
         try
         {
-            process = Process.Start(startInfo);
+            // ShellExecute на UI-потоке может показать запрос UAC/SmartScreen —
+            // это не зависание, сторож подождёт.
+            using (HangWatchdog.ExternalCall())
+                process = Process.Start(startInfo);
         }
         catch (Exception ex)
         {
@@ -1001,7 +1004,11 @@ public partial class MainViewModel : ViewModelBase
             var now = DateTime.Now;
             return Math.Max(0, (int)(now - startedAt - tracker.SuspendedSoFar(now)).TotalSeconds);
         }
-        _sessionClocks[game.Id] = () => baseline + Elapsed();
+
+        // Сторож зависаний ведёт свой учёт: если UI-поток повиснет, время запишет он.
+        // У подхваченной сессии сразу учитываем секунды, прошедшие с записи прежним экземпляром.
+        SessionRegistry.Begin(game.Id, game.Title, process, baseline + Elapsed());
+        AppLog.Info($"Игра «{game.Title}» (PID {process.Id}): {(attached ? "учёт подхвачен" : "запущена")}, в БД {baseline} с.");
 
         try
         {
@@ -1013,7 +1020,11 @@ public partial class MainViewModel : ViewModelBase
 
                 game.PlayTimeSeconds = baseline + Elapsed();
                 NotifySelectedStats();
-                try { await SaveGameAsync(game); }
+                try
+                {
+                    await SaveGameAsync(game);
+                    SessionRegistry.Checkpoint(game.Id, game.PlayTimeSeconds);
+                }
                 catch { /* чекпоинт не критичен — финальная запись важнее */ }
             }
             await waitTask;
@@ -1022,12 +1033,13 @@ public partial class MainViewModel : ViewModelBase
             game.PlayTimeSeconds = baseline + Elapsed();
             game.LastPlayed = DateTime.Now;
             await SaveGameAsync(game);
+            AppLog.Info($"Игра «{game.Title}» закрыта: всего {game.PlayTimeSeconds} с.");
         }
         finally
         {
             if (OperatingSystem.IsWindows() && handler is not null)
                 SystemEvents.PowerModeChanged -= handler;
-            _sessionClocks.Remove(game.Id);
+            SessionRegistry.End(game.Id);
             _runningProcesses.Remove(game.Id);
             ScreenshotService.Untrack(process.Id);
             OverlayService.Untrack(process.Id);
@@ -1036,43 +1048,6 @@ public partial class MainViewModel : ViewModelBase
             OnPropertyChanged(nameof(SelectedGame));
             NotifySelectedStats();
         }
-    }
-
-    /// <summary>Текущее наигранное время (секунды) каждой идущей сессии — для записи перед перезапуском.</summary>
-    private readonly Dictionary<int, Func<int>> _sessionClocks = new();
-
-    /// <summary>
-    /// Перед перезапуском лаунчера (сбой отрисовки): записать наигранное время
-    /// идущих игр в БД и вернуть их, чтобы новый экземпляр продолжил учёт.
-    /// Игры не закрываются.
-    /// </summary>
-    public async Task<List<AttachedGame>> CheckpointForRestartAsync()
-    {
-        var result = new List<AttachedGame>();
-        foreach (var (gameId, process) in _runningProcesses.ToList())
-        {
-            try
-            {
-                if (process.HasExited) continue;
-            }
-            catch
-            {
-                continue;
-            }
-
-            var game = _allGames.FirstOrDefault(g => g.Id == gameId);
-            if (game is null) continue;
-
-            if (_sessionClocks.TryGetValue(gameId, out var clock))
-                game.PlayTimeSeconds = clock();
-            var savedAt = DateTime.UtcNow;
-            try { await SaveGameAsync(game); }
-            catch { /* в худшем случае потеряется время с последнего ежеминутного чекпоинта */ }
-            AppLog.Info($"Перед перезапуском: «{game.Title}» (PID {process.Id}) — записано {game.PlayTimeSeconds} с.");
-
-            result.Add(new AttachedGame(process.Id, gameId, savedAt));
-        }
-        return result;
     }
 
     /// <summary>
@@ -1092,10 +1067,12 @@ public partial class MainViewModel : ViewModelBase
             {
                 process = Process.GetProcessById(attached.ProcessId);
                 // PID мог достаться другому процессу, если игра успела закрыться:
-                // игра должна была стартовать раньше, чем случился перезапуск.
+                // игра должна была стартовать раньше, чем случился перезапуск, и раньше
+                // своей отметки времени (сессия начинается после запуска процесса).
+                var startedUtc = process.StartTime.ToUniversalTime();
                 if (process.HasExited
-                    || (StartupOptions.Current.RecoveredAtUtc is { } restartedAt
-                        && process.StartTime.ToUniversalTime() > restartedAt))
+                    || (StartupOptions.Current.RecoveredAtUtc is { } restartedAt && startedUtc > restartedAt)
+                    || (attached.CheckpointUtc is { } checkpoint && startedUtc > checkpoint.AddSeconds(2)))
                 {
                     process.Dispose();
                     process = null;
@@ -1247,6 +1224,8 @@ public partial class MainViewModel : ViewModelBase
     /// </summary>
     private static async Task SaveGameAsync(Game game)
     {
+        // Идёт аварийный перезапуск: время игр уже пишет сторож — не перезаписываем его.
+        if (HangWatchdog.RecoveryInProgress) return;
         using var db = new LauncherDbContext();
         var tracked = await db.Games.FindAsync(game.Id);
         if (tracked is null) return;

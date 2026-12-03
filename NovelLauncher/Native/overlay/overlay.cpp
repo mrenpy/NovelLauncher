@@ -11,7 +11,7 @@
 //    ввод перехватывается своей оконной процедурой и до игры не доходит.
 //
 // Для event-driven движков (Ren'Py/SDL — кадр только по событию) после
-// команд и изменений меню дёргаем окно через InvalidateRect+UpdateWindow,
+// команд и изменений меню помечаем окно к перерисовке (RedrawWindow, асинхронно),
 // чтобы игра отрендерила свежий кадр, в который попадёт тост/меню.
 //
 // Билдится отдельно под x64 и x86 (битность должна совпадать с игрой).
@@ -87,7 +87,6 @@
 static volatile LONG64 g_showTick  = 0;  // GetTickCount64 момента последнего SHOW
 static volatile LONG   g_d3dReady  = 0;
 static volatile LONG   g_glReady   = 0;
-static volatile LONG   g_reinitD3d = 0;
 static volatile LONG   g_shotReq   = 0;  // запрошен захват backbuffer'а
 static volatile LONG   g_shotDone  = 0;  // захват завершён (успех в g_shotOk)
 static volatile LONG   g_shotOk    = 0;
@@ -112,8 +111,11 @@ static BOOL CALLBACK EnumGameWnd(HWND w, LPARAM lp)
     DWORD pid = 0;
     GetWindowThreadProcessId(w, &pid);
     EnumGameCtx* c = (EnumGameCtx*)lp;
+    // InternalGetWindowText читает заголовок без сообщения окну (GetWindowTextLength
+    // для окна своего процесса шлёт WM_GETTEXTLENGTH и висит, если висит игра).
+    WCHAR title[2];
     if (pid == GetCurrentProcessId() && IsWindowVisible(w) &&
-        GetWindow(w, GW_OWNER) == NULL && GetWindowTextLengthW(w) > 0)
+        GetWindow(w, GW_OWNER) == NULL && InternalGetWindowText(w, title, 2) > 0)
     {
         RECT r;
         if (GetWindowRect(w, &r))
@@ -144,8 +146,10 @@ static void KickWindow()
     HWND w = GameHwnd();
     if (w && IsWindow(w))
     {
-        InvalidateRect(w, NULL, FALSE);
-        UpdateWindow(w); // → WM_PAINT → SDL WINDOWEVENT_EXPOSED → redraw
+        // Только пометить окно к перерисовке (WM_PAINT придёт, когда игра прокачает
+        // сообщения). Не UpdateWindow: это синхронная отправка в поток игры — если
+        // игра висит (например, после сна), наш поток повис бы вместе с ней.
+        RedrawWindow(w, NULL, NULL, RDW_INVALIDATE | RDW_INTERNALPAINT);
     }
 }
 
@@ -233,7 +237,6 @@ static PFN_ResizeBuffers OrigResize = nullptr;
 static ID3D11Device*        g_dev = nullptr;
 static ID3D11DeviceContext* g_ctx = nullptr;
 static IDXGISwapChain*      g_swap = nullptr;
-static ID3D11RenderTargetView* g_rtv = nullptr;
 static ID3D11VertexShader*  g_vs = nullptr;
 static ID3D11PixelShader*   g_ps = nullptr;
 static ID3D11Buffer*        g_cb = nullptr;
@@ -256,10 +259,25 @@ static const char* SHADER_SRC =
     "  o.uv = corner; return o; }"
     "float4 PSMain(VO i) : SV_TARGET { return T.Sample(S, i.uv); }";
 
+static void D3DReleaseAll();          // ниже, после ресурсов меню
+static ULONGLONG g_d3dInitFailTick = 0;
+
+static int D3DInitResourcesCore(IDXGISwapChain* swap);
+
+/// Ресурсы оверлея на устройстве игры. При неудаче (например, устройство уже
+/// потеряно) отпускаем всё созданное и 2 с не пробуем снова — не компилировать
+/// шейдеры в каждом кадре.
 static int D3DInitResources(IDXGISwapChain* swap)
 {
     if (g_d3dReady) return 0;
+    if (D3DInitResourcesCore(swap) == 0) return 0;
+    D3DReleaseAll();
+    g_d3dInitFailTick = GetTickCount64();
+    return -1;
+}
 
+static int D3DInitResourcesCore(IDXGISwapChain* swap)
+{
     if (swap->GetDevice(__uuidof(ID3D11Device), (void**)&g_dev) != S_OK || !g_dev)
         return -1;
     g_dev->GetImmediateContext(&g_ctx);
@@ -321,16 +339,6 @@ static int D3DInitResources(IDXGISwapChain* swap)
     return 0;
 }
 
-static void D3DRefreshTarget(IDXGISwapChain* swap)
-{
-    if (g_rtv) { g_rtv->Release(); g_rtv = nullptr; }
-    ID3D11Texture2D* back = nullptr;
-    if (swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back) == S_OK && back)
-    {
-        g_dev->CreateRenderTargetView(back, nullptr, &g_rtv);
-        back->Release();
-    }
-}
 
 // Состояние, которое трогаем — снимаем слепок и возвращаем на место.
 struct D3DStateBackup
@@ -411,8 +419,8 @@ static void D3DRestore(D3DStateBackup& s)
 }
 
 /// Рисует спрайт srv размером tw×th в точке (x,y) поверх backbuffer'а.
-static void DrawQuadD3D(IDXGISwapChain* swap, ID3D11ShaderResourceView* srv,
-                        int tw, int th, float x, float y)
+static void DrawQuadD3D(IDXGISwapChain* swap, ID3D11RenderTargetView* rtv,
+                        ID3D11ShaderResourceView* srv, int tw, int th, float x, float y)
 {
     DXGI_SWAP_CHAIN_DESC sd;
     if (FAILED(swap->GetDesc(&sd))) return;
@@ -428,7 +436,7 @@ static void DrawQuadD3D(IDXGISwapChain* swap, ID3D11ShaderResourceView* srv,
     D3DStateBackup old;
     D3DSave(old);
 
-    g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
+    g_ctx->OMSetRenderTargets(1, &rtv, nullptr);
     g_ctx->OMSetBlendState(g_blend, nullptr, 0xffffffff);
     g_ctx->OMSetDepthStencilState(g_ds, 0);
     g_ctx->RSSetState(g_rs);
@@ -1407,19 +1415,74 @@ static DWORD WINAPI MenuThread(LPVOID)
 
 // ------------------------- рендер поверх кадра -------------------------
 
+/// Есть ли что рисовать в этом кадре. В простое оверлей не делает ни одного
+/// вызова D3D/GL: меньше работы в каждом кадре и меньше риска после потери
+/// видеоустройства (сон, сброс драйвера).
+static bool OverlayHasWork()
+{
+    return g_menuOpen
+        || (g_pixels && GetTickCount64() - (ULONGLONG)g_showTick < TOAST_SHOW_MS);
+}
+
+template <class T> static void SafeRelease(T*& p)
+{
+    if (p) { p->Release(); p = nullptr; }
+}
+
+/// Отпустить все ресурсы оверлея на устройстве D3D (оно потеряно или сменилось:
+/// после сна или сброса драйвера игра пересоздаёт устройство).
+static void D3DReleaseAll()
+{
+    SafeRelease(g_menuSrv); SafeRelease(g_menuTex);
+    SafeRelease(g_srv); SafeRelease(g_tex); SafeRelease(g_cb);
+    SafeRelease(g_vs); SafeRelease(g_ps); SafeRelease(g_samp);
+    SafeRelease(g_blend); SafeRelease(g_rs); SafeRelease(g_ds);
+    SafeRelease(g_ctx); SafeRelease(g_dev);
+    g_swap = nullptr;
+    g_lastD3dVer = -1;
+    InterlockedExchange(&g_d3dReady, 0);
+}
+
 static void DrawOverlayD3D(IDXGISwapChain* swap)
 {
-    if (!g_d3dReady && D3DInitResources(swap) != 0) return;
-    if (!g_rtv || g_reinitD3d) D3DRefreshTarget(swap);
-    InterlockedExchange(&g_reinitD3d, 0);
-    if (!g_rtv) return;
+    if (!OverlayHasWork()) return;
+
+    // Наши ресурсы — на том же устройстве, что у этого swapchain? Потерянное
+    // устройство отпускаем и начинаем заново; второе живое устройство игры
+    // (видео, второе окно) не трогаем — рисуем только на своём.
+    ID3D11Device* dev = nullptr;
+    if (FAILED(swap->GetDevice(__uuidof(ID3D11Device), (void**)&dev)) || !dev) return;
+    bool foreign = false;
+    if (g_d3dReady && dev != g_dev)
+    {
+        if (g_dev->GetDeviceRemovedReason() != S_OK) D3DReleaseAll();
+        else foreign = true;
+    }
+    bool removed = dev->GetDeviceRemovedReason() != S_OK;
+    dev->Release();
+    if (foreign || removed) return;
+
+    if (!g_d3dReady)
+    {
+        if (GetTickCount64() - g_d3dInitFailTick < 2000) return;
+        if (D3DInitResources(swap) != 0) return;
+    }
+
+    // RTV — только на этот кадр: ссылка на задний буфер между кадрами мешала бы
+    // игре вызвать ResizeBuffers (DXGI_ERROR_INVALID_CALL).
+    ID3D11Texture2D* back = nullptr;
+    if (FAILED(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back)) || !back) return;
+    ID3D11RenderTargetView* rtv = nullptr;
+    HRESULT hr = g_dev->CreateRenderTargetView(back, nullptr, &rtv);
+    back->Release();
+    if (FAILED(hr) || !rtv) return;
 
     DXGI_SWAP_CHAIN_DESC sd;
-    if (FAILED(swap->GetDesc(&sd))) return;
+    if (FAILED(swap->GetDesc(&sd))) { rtv->Release(); return; }
     float vw = (float)sd.BufferDesc.Width, vh = (float)sd.BufferDesc.Height;
 
     if (g_pixels && GetTickCount64() - (ULONGLONG)g_showTick < TOAST_SHOW_MS)
-        DrawQuadD3D(swap, g_srv, g_texW, g_texH,
+        DrawQuadD3D(swap, rtv, g_srv, g_texW, g_texH,
                     vw - (g_texW + 28.f), vh - (g_texH + 28.f));
 
     if (g_menuOpen && g_menuPixels)
@@ -1449,9 +1512,10 @@ static void DrawOverlayD3D(IDXGISwapChain* swap)
             int ox, oy;
             MenuOrigin(&ox, &oy);           // client≈backbuffer для оконных игр
             // Свой курсор не рисуем: системный и так виден и двоился с нашим.
-            DrawQuadD3D(swap, g_menuSrv, MENU_W, MENU_H, (float)ox, (float)oy);
+            DrawQuadD3D(swap, rtv, g_menuSrv, MENU_W, MENU_H, (float)ox, (float)oy);
         }
     }
+    rtv->Release();
 }
 
 static HRESULT WINAPI HookPresent(IDXGISwapChain* swap, UINT sync, UINT flags)
@@ -1464,8 +1528,12 @@ static HRESULT WINAPI HookPresent(IDXGISwapChain* swap, UINT sync, UINT flags)
             if (SUCCEEDED(swap->GetDesc(&d)) && d.OutputWindow)
                 g_hwnd = d.OutputWindow;
         }
-        if (g_shotReq) CaptureD3D(swap);
-        DrawOverlayD3D(swap);
+        // DXGI_PRESENT_TEST — проверка состояния без вывода кадра: рисовать некуда.
+        if (!(flags & DXGI_PRESENT_TEST))
+        {
+            if (g_shotReq) CaptureD3D(swap);
+            DrawOverlayD3D(swap);
+        }
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { }
     return OrigPresent(swap, sync, flags);
@@ -1474,11 +1542,8 @@ static HRESULT WINAPI HookPresent(IDXGISwapChain* swap, UINT sync, UINT flags)
 static HRESULT WINAPI HookResize(IDXGISwapChain* swap, UINT count, UINT w, UINT h,
                                  DXGI_FORMAT fmt, UINT flags)
 {
-    // ResizeBuffers требует, чтобы на задние буферы не было ссылок, а наш RTV —
-    // такая ссылка: без этого игра получала DXGI_ERROR_INVALID_CALL и не могла
-    // поменять размер окна. Новый RTV создастся на следующем Present.
-    if (g_rtv) { g_rtv->Release(); g_rtv = nullptr; }
-    InterlockedExchange(&g_reinitD3d, 1);
+    // Ссылок на задние буферы между кадрами мы не держим (RTV — на один кадр),
+    // поэтому ResizeBuffers игры проходит. Хук оставлен как точка расширения.
     return OrigResize(swap, count, w, h, fmt, flags);
 }
 
@@ -1493,9 +1558,24 @@ static void GLResetUnpack()
     if (pBindBuffer) pBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0); // игра могла оставить PBO
 }
 
+static HGLRC g_glCtx = NULL;   // контекст, в котором созданы GL-ресурсы оверлея
+
 static void DrawOverlayGL()
 {
-    if (!wglGetCurrentContext()) return;
+    if (!OverlayHasWork()) return;
+    HGLRC ctx = wglGetCurrentContext();
+    if (!ctx) return;
+    if (ctx != g_glCtx)
+    {
+        // Игра сменила контекст (Ren'Py пересоздаёт его, например, после сна):
+        // наши имена текстур и программы принадлежат прежнему контексту. Не удаляем
+        // их (в новом контексте эти номера чужие) — просто создаём всё заново.
+        g_glTex = 0; g_glMenuTex = 0;
+        g_glProg = 0; g_glVao = 0; g_glVbo = 0;
+        g_glModern = -1; g_lastGlVer = -1;
+        InterlockedExchange(&g_glReady, 0);
+        g_glCtx = ctx;
+    }
 
     if (!g_glTex)
     {
@@ -1694,6 +1774,9 @@ static DWORD WINAPI PipeServer(LPVOID)
                 ULONGLONG t0 = GetTickCount64();
                 while (!g_shotDone && GetTickCount64() - t0 < 3000)
                     Sleep(10);
+                // Кадра не было (игра свёрнута, спит или висит) — снимаем запрос,
+                // иначе он сработал бы «задним числом» на первом кадре после пробуждения.
+                if (!g_shotDone) InterlockedExchange(&g_shotReq, 0);
 
                 const char* reply =
                     (g_shotDone && g_shotOk) ? "OK" : "ERR";
