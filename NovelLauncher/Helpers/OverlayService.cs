@@ -20,8 +20,12 @@ namespace NovelLauncher.Helpers;
 ///
 /// В играх на Ren'Py DLL ещё и перехватывает Shift+Tab: по нему открывается
 /// меню оверлея (пропуск, откат, галерея, консоль). Меню рисует сама игра —
-/// DLL загружает в неё агент nl_agent.py из папки overlay; лаунчер в этом
-/// не участвует.
+/// DLL загружает в неё агент nl_agent.py из папки overlay.
+///
+/// Окно-компаньон лаунчера спрашивает агента о текущем выборе и переменных
+/// игры командой AGENT (см. <see cref="Agent"/>), а пункт меню «Заметки и
+/// подсказки» в игре взводит событие NL.COMPANION.&lt;pid&gt; — по нему лаунчер
+/// открывает это окно (<see cref="CompanionRequested"/>).
 ///
 /// Команды уходят по именованному pipe \\.\pipe\NL.OVL.&lt;pid&gt; ("SHOW").
 /// Всё best-effort: любая ошибка = «оверлея нет», лаунчер и игра не
@@ -31,6 +35,27 @@ public static class OverlayService
 {
     /// <summary>pid → оверлей заинжектен и pipe жив (предположительно).</summary>
     private static readonly ConcurrentDictionary<int, byte> _active = new();
+
+    /// <summary>
+    /// Pipe у DLL в одном экземпляре: два клиента сразу мешали бы друг другу
+    /// (скриншот и опрос компаньона). Поэтому обмен идёт по одному.
+    /// </summary>
+    private static readonly object PipeLock = new();
+
+    private sealed class Listener
+    {
+        public required EventWaitHandle Handle;
+        public RegisteredWaitHandle? Wait;
+    }
+
+    /// <summary>pid → событие «игрок попросил окно-компаньон».</summary>
+    private static readonly ConcurrentDictionary<int, Listener> _listeners = new();
+
+    /// <summary>
+    /// В игре выбран пункт меню «Заметки и подсказки» (pid игры).
+    /// Вызывается из потока пула.
+    /// </summary>
+    public static event Action<int>? CompanionRequested;
 
     /// <summary>Папка с нативниками оверлея — overlay\ рядом с exe.</summary>
     private static string Dir => Path.Combine(PathHelper.BaseDirectory, "overlay");
@@ -43,12 +68,50 @@ public static class OverlayService
     {
         _ = Task.Run(() =>
         {
-            if (OperatingSystem.IsWindows())
-                InjectInternal(pid);
+            if (!OperatingSystem.IsWindows()) return;
+            Listen(pid);
+            InjectInternal(pid);
         });
     }
 
-    public static void Untrack(int pid) => _active.TryRemove(pid, out _);
+    public static void Untrack(int pid)
+    {
+        _active.TryRemove(pid, out _);
+        if (_listeners.TryRemove(pid, out var listener))
+        {
+            listener.Wait?.Unregister(null);
+            listener.Handle.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Создаёт событие NL.COMPANION.&lt;pid&gt; и ждёт его в пуле потоков: агент
+    /// в игре взводит его, когда игрок выбирает «Заметки и подсказки».
+    /// Пока событие не взведено, ожидание ничего не стоит.
+    /// </summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void Listen(int pid)
+    {
+        if (_listeners.ContainsKey(pid)) return;
+        try
+        {
+            var handle = new EventWaitHandle(false, EventResetMode.AutoReset, $"NL.COMPANION.{pid}");
+            var listener = new Listener { Handle = handle };
+            if (!_listeners.TryAdd(pid, listener))
+            {
+                handle.Dispose();
+                return;
+            }
+            listener.Wait = ThreadPool.RegisterWaitForSingleObject(handle, (_, timedOut) =>
+            {
+                if (!timedOut) CompanionRequested?.Invoke(pid);
+            }, null, Timeout.Infinite, executeOnlyOnce: false);
+        }
+        catch
+        {
+            // Нет события — окно открывается кнопкой в лаунчере.
+        }
+    }
 
     /// <summary>
     /// Лаунчер перезапустился, а игра продолжает работать: оверлей уже сидит
@@ -67,6 +130,7 @@ public static class OverlayService
                 if (Path.GetFileName(pipe).Equals(name, StringComparison.OrdinalIgnoreCase))
                 {
                     _active[pid] = 1;
+                    Listen(pid);
                     return true;
                 }
             }
@@ -120,13 +184,16 @@ public static class OverlayService
         if (!OperatingSystem.IsWindows() || !_active.ContainsKey(pid)) return false;
         try
         {
-            using var pipe = new NamedPipeClientStream(
-                ".", $"NL.OVL.{pid}", PipeDirection.Out);
-            pipe.Connect(400);
-            var data = "SHOW"u8.ToArray();
-            pipe.Write(data, 0, data.Length);
-            pipe.Flush();
-            return true;
+            lock (PipeLock)
+            {
+                using var pipe = new NamedPipeClientStream(
+                    ".", $"NL.OVL.{pid}", PipeDirection.Out);
+                pipe.Connect(400);
+                var data = "SHOW"u8.ToArray();
+                pipe.Write(data, 0, data.Length);
+                pipe.Flush();
+                return true;
+            }
         }
         catch
         {
@@ -148,21 +215,77 @@ public static class OverlayService
         if (!OperatingSystem.IsWindows() || !_active.ContainsKey(pid)) return null;
         try
         {
-            using var pipe = new NamedPipeClientStream(
-                ".", $"NL.OVL.{pid}", PipeDirection.InOut);
-            pipe.Connect(500);
-            var msg = System.Text.Encoding.UTF8.GetBytes("CHEAT " + pythonCode);
-            pipe.Write(msg, 0, msg.Length);
-            pipe.Flush();
-            pipe.ReadMode = PipeTransmissionMode.Message;
-            var buf = new byte[256];
-            var n = pipe.Read(buf, 0, buf.Length);
-            return n > 0 ? System.Text.Encoding.UTF8.GetString(buf, 0, n) : null;
+            return Exchange(pid, "CHEAT " + pythonCode, 500, 5000, 20000);
         }
         catch
         {
             _active.TryRemove(pid, out _);
             return null;
+        }
+    }
+
+    /// <summary>
+    /// AGENT: команда агенту nl_agent.py (info, line, choices, vars …) — её
+    /// выполняет главный поток игры. Возвращает код ответа агента и текст
+    /// (обычно JSON); код &lt; 0 — ошибка: PYRC_* из overlay.cpp (−4 — игра не на
+    /// Ren'Py, −3 — ещё не готова, −5 — не ответила вовремя), −100 — нет связи
+    /// с оверлеем. Вызывать не из UI-потока: ответ может идти несколько секунд.
+    /// </summary>
+    public static (int Code, string Text) Agent(int pid, string command)
+    {
+        if (!OperatingSystem.IsWindows() || !_active.ContainsKey(pid)) return (-100, string.Empty);
+        string? reply;
+        try
+        {
+            reply = Exchange(pid, "AGENT " + command, 1500, 7000, 20000);
+        }
+        catch
+        {
+            // Занятый или пропавший pipe — не повод хоронить оверлей: если игра
+            // закрылась, сессия сама снимет его с учёта.
+            return (-100, string.Empty);
+        }
+        if (reply is null) return (-100, string.Empty);
+        if (reply.StartsWith("ERR:", StringComparison.Ordinal))
+            return (int.TryParse(reply.AsSpan(4), out var err) ? err : -100, string.Empty);
+        if (!reply.StartsWith("OK ", StringComparison.Ordinal)) return (-100, string.Empty);
+
+        var rest = reply.AsSpan(3);
+        var space = rest.IndexOf(' ');
+        var codeText = space < 0 ? rest : rest[..space];
+        if (!int.TryParse(codeText, out var code)) return (-100, string.Empty);
+        return (code, space < 0 ? string.Empty : rest[(space + 1)..].ToString());
+    }
+
+    /// <summary>
+    /// Один обмен с DLL: команда → ответ. Чтение с таймаутом: игра может быть
+    /// приостановлена, и блокирующее чтение повисло бы вместе с ней.
+    /// </summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static string? Exchange(int pid, string command, int connectMs, int replyMs, int replyCap)
+    {
+        lock (PipeLock)
+        {
+            using var pipe = new NamedPipeClientStream(
+                ".", $"NL.OVL.{pid}", PipeDirection.InOut, PipeOptions.Asynchronous);
+            pipe.Connect(connectMs);
+            var msg = System.Text.Encoding.UTF8.GetBytes(command);
+            pipe.Write(msg, 0, msg.Length);
+            pipe.Flush();
+            pipe.ReadMode = PipeTransmissionMode.Message;
+
+            var buf = new byte[replyCap];
+            var total = 0;
+            using var cts = new CancellationTokenSource(replyMs);
+            do
+            {
+                var n = pipe.ReadAsync(buf.AsMemory(total, buf.Length - total), cts.Token)
+                    .AsTask().GetAwaiter().GetResult();
+                if (n <= 0) break;
+                total += n;
+            }
+            while (!pipe.IsMessageComplete && total < buf.Length);
+            return total > 0 ? System.Text.Encoding.UTF8.GetString(buf, 0, total) : null;
         }
     }
 
@@ -177,16 +300,7 @@ public static class OverlayService
         if (!OperatingSystem.IsWindows() || !_active.ContainsKey(pid)) return null;
         try
         {
-            using var pipe = new NamedPipeClientStream(
-                ".", $"NL.OVL.{pid}", PipeDirection.InOut);
-            pipe.Connect(500);
-            var msg = System.Text.Encoding.UTF8.GetBytes("SHOT " + pngPath);
-            pipe.Write(msg, 0, msg.Length);
-            pipe.Flush();
-            pipe.ReadMode = PipeTransmissionMode.Message;
-            var buf = new byte[64];
-            var n = pipe.Read(buf, 0, buf.Length);
-            return n > 0 ? System.Text.Encoding.UTF8.GetString(buf, 0, n) : null;
+            return Exchange(pid, "SHOT " + pngPath, 500, 5000, 256);
         }
         catch
         {

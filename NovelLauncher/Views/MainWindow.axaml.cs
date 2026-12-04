@@ -583,6 +583,8 @@ public partial class MainWindow : Window
         vm.ShowError = ShowError;
         vm.ShowInfo = ShowInfo;
         vm.ShowScreenshotToast = ShowScreenshotToast;
+        vm.ShowCompanion = ShowCompanion;
+        vm.CloseCompanion = CloseCompanion;
         if (_opened) PushBackgroundViewport();
     }
 
@@ -635,6 +637,42 @@ public partial class MainWindow : Window
         await dialog.ShowDialog(this);
     }
 
+    /// <summary>Окно-компаньон — одно на лаунчер; для другой игры оно переключается.</summary>
+    private CompanionWindow? _companion;
+
+    /// <summary>
+    /// Показывает окно-компаньон игры. Окно без владельца: игрок вызывает его
+    /// из игры, когда главное окно лаунчера свёрнуто или спрятано в трей.
+    /// </summary>
+    private void ShowCompanion(Game game)
+    {
+        if (DataContext is not MainViewModel vm) return;
+
+        if (_companion is null)
+        {
+            var window = new CompanionWindow();
+            window.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(_companion, window)) _companion = null;
+            };
+            _companion = window;
+        }
+        if (_companion.GameId != game.Id)
+            _companion.SetViewModel(vm.CreateCompanion(game));
+
+        if (!_companion.IsVisible) _companion.Show();
+        if (_companion.WindowState == WindowState.Minimized)
+            _companion.WindowState = WindowState.Normal;
+        _companion.Activate();
+        _companion.FocusCurrentTab();
+    }
+
+    /// <summary>Игру удалили — её окно-компаньон закрывается.</summary>
+    private void CloseCompanion(int gameId)
+    {
+        if (_companion is { } window && window.GameId == gameId) window.Close();
+    }
+
     private void ShowError(string message)
     {
         _notifications.Show(new Notification(
@@ -651,6 +689,8 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         Helpers.ScreenshotService.Shutdown();
+        // Без этого приложение осталось бы жить ради одного окна-компаньона.
+        _companion?.Close();
         base.OnClosed(e);
     }
 }

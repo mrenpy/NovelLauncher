@@ -14,7 +14,7 @@ from __future__ import unicode_literals, division
 
 import sys, os, io, json, time, re
 
-VERSION = 1
+VERSION = 2
 q = []          # команды от потока DLL: (kind, payload, done, res, buf, cap)
 
 PY2 = sys.version_info[0] == 2
@@ -47,6 +47,9 @@ S.errors = 0
 S.want = None               # когда DLL попросила открыть меню (ждём, что событие дойдёт)
 S.want_tries = 0
 S.after = None              # действие команды: выполняется после ответа DLL
+S.vs = {'items': [], 'scanned': 0, 'trunc': False}     # поиск переменных: найденное
+S.vjob = None               # идущий поиск (генератор, порция за тик)
+S.vjournal = []             # правки переменных: можно вернуть
 
 
 def _fs(path):
@@ -147,6 +150,8 @@ def pump():
             _enforce()
         if S.want is not None and not S.menu_open:
             _want_tick(now)
+        if S.vjob is not None:
+            _v_tick()
     except Exception as e:
         if _is_control(e):
             raise
@@ -221,6 +226,14 @@ def _command(line):
         return VERSION, ''
     if name == 'state':
         return 0, json.dumps(_state())
+    if name == 'info':
+        return 0, _json(_info())
+    if name == 'line':
+        return 0, _json(_cur_line())
+    if name == 'choices':
+        return 0, _choices_reply(len(parts) > 1 and parts[1] == 'fx')
+    if name == 'vars':
+        return _vars_cmd(line.strip()[4:].strip())
     if name == 'set' and len(parts) >= 3:
         ok, msg = set_feature(parts[1], parts[2] not in ('0', 'off', 'false'))
         return (1 if ok else 0), msg
@@ -859,6 +872,781 @@ def _undo():
     return count
 
 
+# ------------------------------------------------- компаньон (окно лаунчера)
+# Данные для окна-компаньона: текущая реплика, варианты выбора с подсказками,
+# поиск и правка переменных. Ответ команды ограничен буфером DLL (16 КБ),
+# поэтому списки отдаются страницами, а длинные строки обрезаются.
+
+REPLY_MAX = 15000           # байт UTF-8 на один ответ
+
+try:
+    _NUM = (int, long, float)           # noqa: F821 (Python 2)
+except NameError:
+    _NUM = (int, float)
+
+_TAG = re.compile(r'\{[^{}]*\}')
+
+
+def _t(x, limit=0):
+    """Любое значение текстом."""
+    if x is None:
+        return ''
+    if isinstance(x, bytes):
+        x = x.decode('utf-8', 'replace')
+    elif not isinstance(x, _text):
+        try:
+            x = _text(x)
+        except Exception:
+            try:
+                x = repr(x)
+                if isinstance(x, bytes):
+                    x = x.decode('utf-8', 'replace')
+            except Exception:
+                x = '?'
+    if limit and len(x) > limit:
+        x = x[:limit - 1] + '…'
+    return x
+
+
+def _json(obj):
+    s = json.dumps(obj, ensure_ascii=False, separators=(',', ':'))
+    if isinstance(s, bytes):
+        s = s.decode('utf-8', 'replace')
+    return s
+
+
+def _size(s):
+    return len(s.encode('utf-8'))
+
+
+def _plain(s):
+    """Текст без тегов Ren'Py: {b}, {color=...}, {w} и подобных."""
+    s = _t(s).replace('{{', '\x01')
+    s = _TAG.sub('', s)
+    return s.replace('\x01', '{').strip()
+
+
+def _menu_node():
+    """(контекст, оператор menu), если игра сейчас стоит на выборе. Служебные
+    контексты поверх игры (наше меню, меню самой игры) пропускаются."""
+    import renpy
+    Menu = renpy.ast.Menu
+    for ctx in reversed(renpy.game.contexts):
+        name = getattr(ctx, 'current', None)
+        if name is None:
+            continue
+        try:
+            node = renpy.game.script.lookup(name)
+        except Exception:
+            continue
+        if isinstance(node, Menu):
+            return ctx, node
+        info = getattr(ctx, 'info', None)
+        if not getattr(info, '_menu', False):
+            break                       # игровой контекст, и он не на выборе
+    return None, None
+
+
+def _menu_id(node):
+    return '%s:%s' % (_t(getattr(node, 'filename', '')), getattr(node, 'linenumber', 0))
+
+
+def _info():
+    import renpy
+    ctx, node = _menu_node()
+    return {'v': VERSION, 'renpy': _t(renpy.version_only),
+            'main_menu': bool(getattr(renpy.store, 'main_menu', False)),
+            'overlay': S.menu_open,
+            'menu': _menu_id(node) if node is not None else ''}
+
+
+def _cur_line():
+    """Реплика на экране: кто и что говорит (для быстрой заметки)."""
+    import renpy
+    st = renpy.store
+    who = what = ''
+    try:
+        raw = getattr(st, '_last_say_what', None)
+        if raw:
+            r = renpy.substitutions.substitute(raw, translate=False)
+            what = r[0] if isinstance(r, tuple) else r
+            w = getattr(st, '_last_say_who', None)
+            if w:
+                ch = renpy.ast.eval_who(w)
+                name = getattr(ch, 'name', ch)
+                if getattr(ch, 'dynamic', False):
+                    name = renpy.python.py_eval(name)
+                if name is not None and not callable(name):
+                    r = renpy.substitutions.substitute(_t(name))
+                    who = r[0] if isinstance(r, tuple) else r
+    except Exception:
+        pass
+    if not what:
+        # Запасной путь: журнал реплик (в старых версиях реплика попадает в него
+        # только после того, как её пролистнули).
+        try:
+            hist = getattr(st, '_history_list', None)
+            if hist:
+                who, what = hist[-1].who, hist[-1].what
+        except Exception:
+            pass
+    return {'who': _plain(_t(who, 120)), 'what': _plain(_t(what, 800))}
+
+
+def _fx_walk(node, stop, out, budget, jumps, seen):
+    """Идёт по операторам ветки и складывает в out то, что она меняет: строки
+    Python, переходы, вызовы. Реплики и картинки пропускает."""
+    import renpy
+    ast = renpy.ast
+    steps = 0
+    while node is not None and node is not stop and steps < 80 and len(out) < budget:
+        steps += 1
+        if id(node) in seen:
+            break
+        seen.add(id(node))
+        nxt = getattr(node, 'next', None)
+        if isinstance(node, ast.Python):
+            n = 0
+            for ln in _t(getattr(node.code, 'source', '')).splitlines():
+                ln = ln.strip()
+                if not ln or ln.startswith('#'):
+                    continue
+                out.append(ln[:140])
+                n += 1
+                if n >= 4 or len(out) >= budget:
+                    break
+        elif isinstance(node, ast.Jump):
+            out.append('→ ' + _t(node.target, 80))
+            if getattr(node, 'expression', False) or jumps <= 0:
+                break
+            try:
+                nxt = renpy.game.script.lookup(node.target)
+            except Exception:
+                break
+            jumps -= 1
+            stop = None
+        elif isinstance(node, ast.Call):
+            out.append('↪ ' + _t(node.label, 80))
+        elif isinstance(node, ast.Return):
+            out.append('return')
+            break
+        elif isinstance(node, ast.Menu):
+            out.append('… дальше ещё выбор')
+            break
+        elif isinstance(node, ast.If):
+            for cond, blk in node.entries:
+                cond = _t(cond, 100)
+                out.append('else:' if cond == 'True' else 'if ' + cond + ':')
+                sub = []
+                if blk:
+                    _fx_walk(blk[0], nxt, sub, 3, 0, seen)
+                out.extend(['    ' + s for s in sub])
+                if len(out) >= budget:
+                    break
+        node = nxt
+    del out[budget:]
+
+
+def _choices(spoil):
+    """Варианты текущего выбора. spoil - добавить подсказки (что меняет вариант)."""
+    import renpy
+    ctx, node = _menu_node()
+    if node is None:
+        return {'menu': ''}
+    try:
+        chosen = renpy.game.persistent._chosen or {}
+    except Exception:
+        chosen = {}
+    used = None
+    if getattr(node, 'set', None):
+        try:
+            used = renpy.python.py_eval(node.set)
+        except Exception:
+            used = None
+    stop = getattr(node, 'next', None)
+    items = []
+    for label, cond, block in node.items:
+        raw = _plain(label)
+        shown = raw
+        try:
+            r = renpy.substitutions.substitute(label)
+            shown = _plain(r[0] if isinstance(r, tuple) else r)
+        except Exception:
+            pass
+        it = {'t': shown[:300]}
+        if raw != shown:
+            it['o'] = raw[:300]
+        if block is None:
+            it['cap'] = True
+            items.append(it)
+            continue
+        ok = True
+        if cond and cond != 'True':
+            it['c'] = _t(cond, 200)
+            try:
+                ok = bool(renpy.python.py_eval(cond))
+            except Exception:
+                ok = None
+        if used is not None:
+            try:
+                if label in used:
+                    ok = False
+                    it['used'] = True
+            except Exception:
+                pass
+        it['on'] = ok
+        try:
+            it['seen'] = (ctx.current, label) in chosen
+        except Exception:
+            it['seen'] = False
+        if spoil:
+            fx = []
+            try:
+                if block:
+                    _fx_walk(block[0], stop, fx, 8, 1, set())
+            except Exception:
+                _log_exc('fx')
+            it['fx'] = fx
+        items.append(it)
+    return {'menu': _menu_id(node), 'items': items}
+
+
+def _choices_reply(spoil):
+    data = _choices(spoil)
+    text = _json(data)
+    if _size(text) <= REPLY_MAX:
+        return text
+    for it in data.get('items', []):            # сначала режем подсказки
+        if 'fx' in it:
+            it['fx'] = [s[:80] for s in it['fx'][:3]]
+        it.pop('c', None)
+    text = _json(data)
+    while _size(text) > REPLY_MAX and data.get('items'):
+        data['items'].pop()
+        data['more'] = True
+        text = _json(data)
+    return text
+
+
+# --- переменные: поиск по значению и по имени, правка, журнал
+
+_V_ENGINE_STORES = frozenset(['store.gui', 'store.audio', 'store.achievement', 'store.build',
+                              'store.director', 'store.iap', 'store.layeredimage',
+                              'store.updater', 'store.bubble', 'store.icon', 'store.theme',
+                              'store.style', 'store.config', 'store.persistent', 'store.im',
+                              'store.ui', 'store.anim', 'store.layout', 'store.define',
+                              'store.color', 'store.easy', 'store.nvl', 'store.renpy'])
+_V_ENGINE_NAMES = frozenset(['persistent', 'config', 'renpy', 'store', 'style', 'preferences',
+                             'nvl_list', 'menu', 'adv', 'nvl', 'narrator', 'name_only',
+                             'centered', 'vcentered', 'extend', 'main_menu', 'save_name',
+                             'mouse_visible', 'suppress_overlay', 'default_transition',
+                             'nvl_variant', 'predict_menu', 'predict_say', 'say'])
+_V_MAX_NODES = 60000        # сколько значений обходим за один поиск
+_V_MAX_FOUND = 20000
+_V_CHUNK = 1500             # значений за один тик насоса (50 мс)
+
+
+def _v_kind(v):
+    if isinstance(v, bool):
+        return 'b'
+    if isinstance(v, float):
+        return 'f'
+    if isinstance(v, _NUM):
+        return 'i'
+    if isinstance(v, _text) or (PY2 and isinstance(v, bytes)):
+        return 's'
+    return None
+
+
+def _v_show(v, kind):
+    """Значение текстом для окна лаунчера."""
+    if kind == 'b':
+        return 'true' if v else 'false'
+    if kind == 'f':
+        if v != v or v in (float('inf'), float('-inf')):
+            return 'nan'
+        r = repr(v)
+        return r[:-2] if r.endswith('.0') else r
+    if kind == 'i':
+        return _t(v)
+    return _t(v, 200)
+
+
+_V_SKIP_MODULES = frozenset([
+    'renpy', 'pygame', 'pygame_sdl2', 'builtins', '__builtin__', 'collections', 'datetime',
+    'random', 'threading', 're', '_sre', 'json', 'io', 'os', 'sys', 'types', 'functools',
+    'itertools', 'decimal', 'fractions', 'ctypes', '_ctypes', 'codecs', 'encodings', 'typing',
+    'abc', 'enum', 'weakref', 'copy', 'time', 'logging', 'zipfile', 'socket', 'ssl', 'urllib',
+    'http', 'email', 'subprocess', 'future', 'past', 'six', '_nl'])
+
+
+def _v_is_game_object(v):
+    """Объект класса самой игры (а не Ren'Py и не стандартной библиотеки)."""
+    try:
+        cls = getattr(v, '__class__', None) or type(v)
+        mod = getattr(cls, '__module__', '') or ''
+        if mod.split('.')[0] in _V_SKIP_MODULES or mod.startswith('store._'):
+            return False
+        if isinstance(v, type) or callable(v):
+            return False
+        return isinstance(getattr(v, '__dict__', None), dict)
+    except Exception:
+        return False
+
+
+def _v_children(v):
+    """Вложенные значения: [(шаг, значение)]; шаг - ('a', поле), ('k', ключ-строка),
+    ('n', ключ-число), ('i', номер в списке)."""
+    out = []
+    try:
+        if isinstance(v, dict):
+            for k, x in list(v.items())[:2000]:
+                if isinstance(k, bool):
+                    continue
+                if isinstance(k, _text) or (PY2 and isinstance(k, bytes)):
+                    out.append((('k', _t(k)), x))
+                elif isinstance(k, _NUM) and not isinstance(k, float):
+                    out.append((('n', int(k)), x))
+        elif isinstance(v, list):
+            for i, x in enumerate(v[:500]):
+                out.append((('i', i), x))
+        elif _v_is_game_object(v):
+            for k, x in list(v.__dict__.items())[:500]:
+                k = _t(k)
+                if not k.startswith('__'):
+                    out.append((('a', k), x))
+    except Exception:
+        pass
+    return out
+
+
+def _v_disp(key):
+    """Путь в привычном виде: mc.stats["love"], inventory[2]."""
+    s = key[1] if key[0] == 'store' else key[0][6:] + '.' + key[1]
+    for kind, k in key[2:]:
+        if kind == 'a':
+            s += '.' + _t(k)
+        elif kind == 'k':
+            s += '["' + _t(k) + '"]'
+        else:
+            s += '[' + _t(k) + ']'
+    return s
+
+
+def _v_roots():
+    """Переменные игры верхнего уровня: то, что игра меняла после запуска
+    (именно это попадает в сохранения), без служебных имён Ren'Py."""
+    import renpy
+    out = []
+    dicts = renpy.python.store_dicts
+    for sname in sorted(dicts.keys(), key=_t):
+        st = _t(sname)
+        if st != 'store' and (st.startswith('store._') or st in _V_ENGINE_STORES):
+            continue
+        d = dicts[sname]
+        for name in list(getattr(d, 'ever_been_changed', ())):
+            n = _t(name)
+            if n.startswith('_') or (st == 'store' and n in _V_ENGINE_NAMES):
+                continue
+            if name in d:
+                out.append(((st, n), d[name]))
+    return out
+
+
+def _v_walk():
+    """Генератор по всем простым значениям игры: (путь, значение, вид) либо
+    None - пора отдать управление игре."""
+    count = 0
+    seen = set()
+    for key, value in _v_roots():
+        stack = [(key, value, 0)]
+        while stack:
+            key, v, depth = stack.pop()
+            count += 1
+            if count % _V_CHUNK == 0:
+                yield None
+            if count > _V_MAX_NODES:
+                S.vs['trunc'] = True
+                return
+            kind = _v_kind(v)
+            if kind is not None:
+                yield (key, v, kind)
+            elif depth < 3 and v is not None:
+                if id(v) in seen:
+                    continue
+                kids = _v_children(v)
+                if kids:
+                    seen.add(id(v))
+                    for step, x in kids:
+                        stack.append((key + (step,), x, depth + 1))
+
+
+def _v_step_get(cont, step):
+    kind, k = step
+    if kind == 'a':
+        return getattr(cont, k)
+    if kind == 'i':
+        return cont[int(k)]
+    try:
+        return cont[k]
+    except KeyError:
+        if PY2 and isinstance(k, _text):
+            return cont[k.encode('utf-8')]
+        raise
+
+
+def _v_step_set(cont, step, value):
+    kind, k = step
+    if kind == 'a':
+        setattr(cont, k, value)
+    elif kind == 'i':
+        cont[int(k)] = value
+    else:
+        if PY2 and isinstance(k, _text) and k not in cont and k.encode('utf-8') in cont:
+            k = k.encode('utf-8')
+        cont[k] = value
+
+
+def _v_key(raw):
+    """Путь из JSON: ["store", "mc", ["a", "love"]] -> кортеж."""
+    if not isinstance(raw, list) or len(raw) < 2:
+        raise ValueError('path')
+    key = [_t(raw[0]), _t(raw[1])]
+    for st in raw[2:]:
+        kind = _t(st[0])
+        if kind not in ('a', 'k', 'n', 'i'):
+            raise ValueError('path')
+        key.append((kind, int(st[1]) if kind in ('n', 'i') else _t(st[1])))
+    return tuple(key)
+
+
+def _v_raw(key):
+    return [key[0], key[1]] + [[s[0], s[1]] for s in key[2:]]
+
+
+def _v_locate(key):
+    """Путь -> (контейнер, последний шаг)."""
+    import renpy
+    cont, step = renpy.python.store_dicts[key[0]], ('k', key[1])
+    for st in key[2:]:
+        cont, step = _v_step_get(cont, step), st
+    return cont, step
+
+
+def _v_read(key):
+    """(нашлось, значение, вид)."""
+    try:
+        cont, step = _v_locate(key)
+        v = _v_step_get(cont, step)
+    except Exception:
+        return False, None, None
+    kind = _v_kind(v)
+    return kind is not None, v, kind
+
+
+def _v_number(text):
+    """Число из поля ввода: (значение, знаков после запятой) либо None."""
+    s = _t(text).strip().replace(',', '.').replace(' ', '')
+    if not s:
+        return None
+    try:
+        if '.' in s or 'e' in s.lower():
+            return float(s), len(s.split('.')[1]) if '.' in s and 'e' not in s.lower() else 6
+        return int(s), 0
+    except Exception:
+        return None
+
+
+def _v_equal(v, kind, num):
+    q, digits = num
+    if kind == 'i':
+        return digits == 0 and v == q
+    if kind == 'f':
+        if v != v:
+            return False
+        return abs(v - q) <= 0.5 * 10 ** -digits
+    return False
+
+
+def _v_job_scan(pred):
+    """Новый поиск: обходит переменные и оставляет подходящие."""
+    vs = S.vs
+    found = vs['items']
+    for rec in _v_walk():
+        if rec is None:
+            yield None
+            continue
+        key, v, kind = rec
+        vs['scanned'] += 1
+        if pred(key, v, kind):
+            found.append([key, v])
+            if len(found) >= _V_MAX_FOUND:
+                vs['trunc'] = True
+                break
+    found.sort(key=lambda it: (len(it[0]), _v_disp(it[0]).lower()))
+
+
+def _v_job_next(test):
+    """Отсев: перечитывает найденные значения и оставляет прошедшие проверку."""
+    vs = S.vs
+    old, keep = vs['items'], []
+    for n, it in enumerate(old):
+        if n and n % _V_CHUNK == 0:
+            yield None
+        ok, v, kind = _v_read(it[0])
+        if ok and test(it[1], v, kind):
+            keep.append([it[0], v])
+    vs['items'] = keep
+
+
+def _v_tick():
+    job = S.vjob
+    try:
+        next(job)
+    except StopIteration:
+        S.vjob = None
+    except Exception:
+        S.vjob = None
+        _log_exc('vars')
+
+
+def _v_start(mode, job):
+    S.vjob = job
+    S.vs['mode'] = mode
+    _v_tick()                           # первая порция сразу
+    return _v_status()
+
+
+def _v_status():
+    vs = S.vs
+    return {'busy': S.vjob is not None, 'n': len(vs['items']), 'scanned': vs['scanned'],
+            'trunc': bool(vs.get('trunc')), 'mode': vs.get('mode', '')}
+
+
+def _v_item(key, v, kind):
+    return {'p': _v_disp(key), 'v': _v_show(v, kind), 't': kind, 'k': _v_raw(key)}
+
+
+def _v_page(start):
+    """Страница найденного с текущими значениями."""
+    items = S.vs['items']
+    out, size, i = [], 0, max(0, int(start))
+    while i < len(items) and len(out) < 100:
+        key = items[i][0]
+        i += 1
+        ok, v, kind = _v_read(key)
+        if not ok:
+            continue
+        rec = _v_item(key, v, kind)
+        size += _size(_json(rec)) + 1
+        if size > REPLY_MAX - 400:
+            i -= 1
+            break
+        out.append(rec)
+    res = _v_status()
+    res['items'] = out
+    res['next'] = i if i < len(items) else -1
+    return res
+
+
+def _v_parse(text, old, kind):
+    """Новое значение того же вида, что и старое. (значение, ошибка)."""
+    s = _t(text).strip()
+    if kind == 'b':
+        low = s.lower()
+        if low in ('1', 'true', 'yes', 'on', 'да', 'вкл'):
+            return True, None
+        if low in ('0', 'false', 'no', 'off', 'нет', 'выкл'):
+            return False, None
+        return None, 'Здесь да или нет: true или false.'
+    if kind == 'i':
+        num = _v_number(s)
+        if num is None:
+            return None, 'Здесь нужно число.'
+        if isinstance(num[0], float):
+            if num[0] != int(num[0]):
+                return None, 'Здесь целое число.'
+            return int(num[0]), None
+        return num[0], None
+    if kind == 'f':
+        num = _v_number(s)
+        if num is None:
+            return None, 'Здесь нужно число.'
+        return float(num[0]), None
+    if PY2 and isinstance(old, bytes):
+        return _t(text).encode('utf-8'), None
+    return _t(text), None
+
+
+def _v_write(key, value):
+    import renpy
+    cont, step = _v_locate(key)
+    _v_step_set(cont, step, value)
+    try:
+        renpy.exports.retain_after_load()
+    except Exception:
+        pass
+    _restart_interaction()
+
+
+def _v_set(key, text):
+    ok, old, kind = _v_read(key)
+    if not ok:
+        return {'ok': False, 'msg': 'Переменной больше нет.'}
+    new, err = _v_parse(text, old, kind)
+    if err:
+        return {'ok': False, 'msg': err}
+    try:
+        _v_write(key, new)
+    except Exception:
+        _log_exc('vset')
+        return {'ok': False, 'msg': 'Игра не дала изменить значение.'}
+    ok, cur, kind2 = _v_read(key)
+    if not ok or cur != new:
+        return {'ok': False, 'msg': 'Игра сразу вернула своё значение.'}
+    if old != new:
+        S.vjournal.append({'key': key, 'old': old, 'new': new})
+        del S.vjournal[:-50]
+    res = _v_item(key, cur, kind2)
+    res['ok'] = True
+    return res
+
+
+def _v_journal():
+    out = []
+    for n, e in enumerate(S.vjournal):
+        out.append({'i': n, 'p': _v_disp(e['key']), 'k': _v_raw(e['key']),
+                    'old': _v_show(e['old'], _v_kind(e['old'])),
+                    'new': _v_show(e['new'], _v_kind(e['new']))})
+    return {'items': out[-30:]}
+
+
+def _v_undo(n):
+    if not 0 <= n < len(S.vjournal):
+        return {'ok': False, 'msg': 'Запись не найдена.'}
+    e = S.vjournal[n]
+    try:
+        _v_write(e['key'], e['old'])
+    except Exception:
+        _log_exc('vundo')
+        return {'ok': False, 'msg': 'Не получилось вернуть значение.'}
+    del S.vjournal[n]
+    return {'ok': True}
+
+
+def _vars_cmd(arg):
+    """Команда vars с JSON-аргументом. Возвращает (код, текст)."""
+    try:
+        a = json.loads(arg) if arg else {}
+    except Exception:
+        return -6, 'bad json'
+    op = a.get('op')
+    if op == 'status':
+        return 0, _json(_v_status())
+    if op == 'list':
+        return 0, _json(_v_page(a.get('from', 0)))
+    if op == 'journal':
+        return 0, _json(_v_journal())
+    if op == 'get':
+        out = []
+        for raw in (a.get('keys') or [])[:60]:
+            try:
+                key = _v_key(raw)
+                ok, v, kind = _v_read(key)
+            except Exception:
+                ok = False
+            out.append(_v_item(key, v, kind) if ok else None)
+        return 0, _json({'items': out})
+    if op == 'set':
+        try:
+            key = _v_key(a.get('key'))
+        except Exception:
+            return 0, _json({'ok': False, 'msg': 'Неверный путь.'})
+        return 0, _json(_v_set(key, a.get('value', '')))
+    if op == 'undo':
+        return 0, _json(_v_undo(int(a.get('i', -1))))
+    if S.vjob is not None:
+        return 0, _json(_v_status())            # прошлый поиск ещё идёт
+    if op == 'new':
+        num = _v_number(a.get('value')) if a.get('value') not in (None, '') else None
+        if a.get('value') not in (None, '') and num is None:
+            return 0, _json({'err': 'Введите число.'})
+        S.vs = {'items': [], 'scanned': 0, 'trunc': False}
+        if num is None:
+            pred = lambda key, v, kind: kind in ('i', 'f')
+        else:
+            pred = lambda key, v, kind: _v_equal(v, kind, num)
+        return 0, _json(_v_start('value', _v_job_scan(pred)))
+    if op == 'name':
+        terms = [w for w in re.split(r'[\s|,;]+', _t(a.get('q')).lower()) if w]
+        if not terms:
+            return 0, _json({'err': 'Введите часть имени.'})
+        S.vs = {'items': [], 'scanned': 0, 'trunc': False}
+
+        def pred(key, v, kind):
+            d = _v_disp(key).lower()
+            for w in terms:
+                if w in d:
+                    return True
+            return False
+        return 0, _json(_v_start('name', _v_job_scan(pred)))
+    if op == 'next':
+        cmp = a.get('cmp', 'eq')
+        num = None
+        if cmp == 'eq':
+            num = _v_number(a.get('value'))
+            if num is None:
+                return 0, _json({'err': 'Введите число.'})
+
+        def test(old, v, kind):
+            if kind not in ('i', 'f'):
+                return False
+            if cmp == 'eq':
+                return _v_equal(v, kind, num)
+            if not isinstance(old, _NUM) or isinstance(old, bool):
+                return False
+            if cmp == 'changed':
+                return v != old
+            if cmp == 'same':
+                return v == old
+            if cmp == 'up':
+                return v > old
+            if cmp == 'down':
+                return v < old
+            return False
+        return 0, _json(_v_start(S.vs.get('mode', 'value'), _v_job_next(test)))
+    return -6, 'unknown vars op'
+
+
+def _signal_launcher():
+    """Просит лаунчер открыть окно-компаньон: взводит событие, которое лаунчер
+    создал для этой игры. False - лаунчер не слушает (закрыт или старый)."""
+    try:
+        import ctypes
+        k32 = ctypes.WinDLL('kernel32')
+        k32.OpenEventW.restype = ctypes.c_void_p
+        k32.OpenEventW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
+        k32.SetEvent.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        h = k32.OpenEventW(0x0002, 0, 'NL.COMPANION.%d' % os.getpid())
+        if not h:
+            return False
+        try:
+            # Окно игры сейчас активное, и только оно может разрешить другому
+            # процессу выйти вперёд: иначе окно лаунчера лишь мигнёт в панели задач.
+            u32 = ctypes.WinDLL('user32')
+            u32.AllowSetForegroundWindow.argtypes = [ctypes.c_uint32]
+            u32.AllowSetForegroundWindow(0xFFFFFFFF)    # ASFW_ANY
+        except Exception:
+            pass
+        ok = bool(k32.SetEvent(h))
+        k32.CloseHandle(h)
+        return ok
+    except Exception:
+        _log_exc('signal')
+        return False
+
+
 # --------------------------------------------------------- пункты меню
 
 def _row_override(fid, label, hint_on, hint_off, hint_native, native_text):
@@ -933,6 +1721,10 @@ def features():
     else:
         rows.append({'id': 'console', 'kind': 'switch', 'label': 'Консоль', 'state': 'disabled',
                      'hint': 'В этой версии Ren\'Py консоли нет.'})
+    rows.append({'kind': 'section', 'label': 'ЛАУНЧЕР'})
+    rows.append({'id': 'companion', 'kind': 'action', 'label': 'Заметки и подсказки',
+                 'state': 'ready', 'glyph': '↗',
+                 'hint': 'Окно лаунчера: заметки, прохождение, подсказки к выборам, переменные.'})
     for r in rows:
         if S.done.get(r.get('id')) and r.get('state') == 'ready':
             r['state'] = 'done'
@@ -984,6 +1776,10 @@ def run_feature(fid):
         n = _undo()
         S.done.pop('unlock', None)
         return True, 'Возвращено: %d.' % n, None
+    if fid == 'companion':
+        if not _signal_launcher():
+            return False, 'Лаунчер не отвечает: откройте его и запустите игру через него.', None
+        return True, '', 'companion'
     if fid == 'openconsole':
         if not _console_native():       # иначе консоль уже есть - переключатель не трогаем
             ok, msg = set_feature('console', True)
@@ -1055,7 +1851,8 @@ def _want_tick(now):
     in_menu = False
     try:
         ctx = renpy.game.context()
-        in_menu = bool(getattr(ctx, '_menu', False) or getattr(ctx, '_main_menu', False))
+        info = getattr(ctx, 'info', None)       # renpy.context(): там Ren'Py держит _menu
+        in_menu = bool(getattr(info, '_menu', False) or getattr(info, '_main_menu', False))
     except Exception:
         pass
     if in_menu or S.want_tries >= 4:

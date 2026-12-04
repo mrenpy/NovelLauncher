@@ -194,12 +194,21 @@ public partial class MainViewModel : ViewModelBase
     /// <summary>Оверлей-тост поверх игры (путь файла, прямоугольник окна игры).</summary>
     public Action<string, System.Drawing.Rectangle>? ShowScreenshotToast { get; set; }
 
+    /// <summary>Показ окна-компаньона (заметки, прохождение, подсказки) для игры.</summary>
+    public Action<Game>? ShowCompanion { get; set; }
+
+    /// <summary>Закрыть окно-компаньон, если оно открыто для этой игры (Id).</summary>
+    public Action<int>? CloseCompanion { get; set; }
+
     public MainViewModel()
     {
         SelectedGames.CollectionChanged += (_, _) => OnSelectionChanged();
 
         // Хук клавиатуры ставится только пока запущена игра (ScreenshotService.Track).
         ScreenshotService.ShotSaved += OnShotSaved;
+
+        // В игре выбрали «Заметки и подсказки» в меню оверлея.
+        OverlayService.CompanionRequested += OnCompanionRequested;
 
         LoadData();
         SelectedSort = SortOptions[0];
@@ -978,11 +987,23 @@ public partial class MainViewModel : ViewModelBase
     private async Task RunSessionAsync(Game game, Process process, bool attached = false,
         DateTime? countFrom = null)
     {
+        // Сколько секунд после запуска exe ещё может оказаться пускателем.
+        const int LauncherStubSeconds = 30;
+
         // После перезапуска лаунчера считаем с момента, когда прежний экземпляр
         // записал время (секунды передачи тоже засчитываются).
         var startedAt = countFrom is { } from && from <= DateTime.Now ? from : DateTime.Now;
         var baseline = game.PlayTimeSeconds;
         var tracker = new SuspendTracker();
+
+        // Папка запущенного exe: пускатель и настоящая игра лежат в ней оба.
+        string? launchDir = null;
+        try
+        {
+            if (!attached && !string.IsNullOrEmpty(process.StartInfo.FileName))
+                launchDir = Path.GetDirectoryName(Path.GetFullPath(process.StartInfo.FileName));
+        }
+        catch { /* путь не разобрали — пускатель искать не будем */ }
 
         PowerModeChangedEventHandler? handler = null;
         if (OperatingSystem.IsWindows())
@@ -1012,22 +1033,41 @@ public partial class MainViewModel : ViewModelBase
 
         try
         {
-            var waitTask = process.WaitForExitAsync();
-            while (!waitTask.IsCompleted)
+            for (var hops = 0; ; hops++)
             {
-                await Task.WhenAny(waitTask, Task.Delay(TimeSpan.FromMinutes(1)));
-                if (waitTask.IsCompleted) break;
-
-                game.PlayTimeSeconds = baseline + Elapsed();
-                NotifySelectedStats();
-                try
+                var waitTask = process.WaitForExitAsync();
+                while (!waitTask.IsCompleted)
                 {
-                    await SaveGameAsync(game);
-                    SessionRegistry.Checkpoint(game.Id, game.PlayTimeSeconds);
+                    await Task.WhenAny(waitTask, Task.Delay(TimeSpan.FromMinutes(1)));
+                    if (waitTask.IsCompleted) break;
+
+                    game.PlayTimeSeconds = baseline + Elapsed();
+                    NotifySelectedStats();
+                    try
+                    {
+                        await SaveGameAsync(game);
+                        SessionRegistry.Checkpoint(game.Id, game.PlayTimeSeconds);
+                    }
+                    catch { /* чекпоинт не критичен — финальная запись важнее */ }
                 }
-                catch { /* чекпоинт не критичен — финальная запись важнее */ }
+                await waitTask;
+
+                // Пускатель: запущенный exe вышел почти сразу, а игра идёт в его
+                // дочернем процессе (Ren'Py до 7.4). Продолжаем сессию на нём.
+                if (attached || launchDir is null || hops >= 3 || Elapsed() > LauncherStubSeconds) break;
+                var child = ProcessTree.FindChild(process.Id, startedAt.AddSeconds(-10), launchDir);
+                if (child is null) break;
+
+                var stubPid = process.Id;
+                process = child;
+                _runningProcesses[game.Id] = process;
+                ScreenshotService.Track(process.Id, game.Id, game.Title);
+                ScreenshotService.Untrack(stubPid);
+                OverlayService.Untrack(stubPid);
+                OverlayService.InjectAsync(process.Id);
+                SessionRegistry.Begin(game.Id, game.Title, process, baseline + Elapsed());
+                AppLog.Info($"Игра «{game.Title}»: запущенный exe (PID {stubPid}) оказался пускателем, игра идёт в процессе PID {process.Id}.");
             }
-            await waitTask;
 
             // Финальный учёт.
             game.PlayTimeSeconds = baseline + Elapsed();
@@ -1284,15 +1324,60 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
+    /// <summary>Окно-компаньон выбранной игры: заметки, прохождение, подсказки.</summary>
+    [RelayCommand]
+    private void OpenCompanion(Game? game)
+    {
+        game ??= SelectedGame;
+        if (game is not null) ShowCompanion?.Invoke(game);
+    }
+
+    /// <summary>Модель окна-компаньона для игры. Вызывается из UI-потока.</summary>
+    public CompanionViewModel CreateCompanion(Game game)
+    {
+        var gameId = game.Id;
+        return new CompanionViewModel(gameId, game.Title, () => RunningPid(gameId));
+    }
+
+    /// <summary>PID запущенной игры (по Id игры) или null.</summary>
+    private int? RunningPid(int gameId)
+    {
+        if (!_runningProcesses.TryGetValue(gameId, out var process)) return null;
+        try { return process.HasExited ? null : process.Id; }
+        catch { return null; }
+    }
+
+    /// <summary>Игрок выбрал в меню оверлея «Заметки и подсказки» (поток пула).</summary>
+    private void OnCompanionRequested(int pid)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            foreach (var (gameId, process) in _runningProcesses)
+            {
+                int id;
+                try { id = process.Id; }
+                catch { continue; }
+                if (id != pid) continue;
+                if (_allGames.FirstOrDefault(g => g.Id == gameId) is { } game)
+                    ShowCompanion?.Invoke(game);
+                return;
+            }
+        });
+    }
+
     /// <summary>Удаляет игру из библиотеки (файлы игры на диске не трогает).</summary>
     [RelayCommand]
     private async Task DeleteGame(Game? game)
     {
         if (game is null || ShowConfirmAsync is null) return;
 
+        // Заметки и прохождения принадлежат записи об игре и удаляются вместе с ней.
+        var notes = CompanionStore.HasData(game.Id)
+            ? "\nЗаметки и прохождения этой игры тоже будут удалены."
+            : string.Empty;
         var confirmed = await ShowConfirmAsync(new ConfirmDialogViewModel(
             "Удалить игру?",
-            $"Удалить «{game.Title}» из библиотеки?\nФайлы игры на диске не затрагиваются.",
+            $"Удалить «{game.Title}» из библиотеки?\nФайлы игры на диске не затрагиваются.{notes}",
             "Удалить"));
         if (!confirmed) return;
 
@@ -1301,6 +1386,8 @@ public partial class MainViewModel : ViewModelBase
 
         PathHelper.DeleteImageFile(game.CoverPath);
         PathHelper.DeleteImageFile(game.BackgroundPath);
+        CloseCompanion?.Invoke(game.Id);
+        CompanionStore.Delete(game.Id);
 
         _allGames.Remove(game);
         SelectedGames.Remove(game);

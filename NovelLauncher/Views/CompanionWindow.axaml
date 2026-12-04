@@ -1,0 +1,663 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:NovelLauncher.ViewModels"
+        xmlns:h="using:NovelLauncher.Helpers"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d" d:DesignWidth="450" d:DesignHeight="640"
+        x:Class="NovelLauncher.Views.CompanionWindow"
+        x:DataType="vm:CompanionViewModel"
+        Title="Заметки и подсказки"
+        Icon="/Assets/logo.ico"
+        Width="450" Height="640"
+        MinWidth="340" MinHeight="320"
+        WindowDecorations="None"
+        WindowStartupLocation="Manual"
+        Topmost="True"
+        Background="#FF14171C">
+
+    <Window.Resources>
+        <!-- Строка переменной: звезда | путь | значение (поле, переключатель или текст) -->
+        <DataTemplate x:Key="VarRowTemplate" x:DataType="vm:VarRow">
+            <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto" Margin="0,2">
+                <Button Classes="ghost star"
+                        ToolTip.Tip="В избранное: значение всегда будет под рукой"
+                        Command="{Binding $parent[Window].((vm:CompanionViewModel)DataContext).ToggleFavoriteCommand}"
+                        CommandParameter="{Binding}">
+                    <Panel>
+                        <PathIcon Data="{x:Static h:IconPack.StarOutline}" Width="14" Height="14"
+                                  IsVisible="{Binding !IsFavorite}" />
+                        <PathIcon Data="{x:Static h:IconPack.Star}" Width="14" Height="14"
+                                  Foreground="{StaticResource AmberBrush}"
+                                  IsVisible="{Binding IsFavorite}" />
+                    </Panel>
+                </Button>
+                <TextBlock Grid.Column="1"
+                           Text="{Binding Path}"
+                           ToolTip.Tip="{Binding Path}"
+                           FontFamily="Consolas, Courier New, monospace"
+                           FontSize="12.5"
+                           Foreground="{StaticResource TextBody}"
+                           TextTrimming="CharacterEllipsis"
+                           VerticalAlignment="Center"
+                           Margin="2,0,8,0" />
+                <Panel Grid.Column="2" Width="128">
+                    <TextBox Classes="varedit"
+                             IsVisible="{Binding IsEditable}"
+                             Text="{Binding EditText, Mode=TwoWay}"
+                             ToolTip.Tip="Enter — записать в игру, Esc — отменить"
+                             KeyDown="OnVarEditKeyDown"
+                             LostFocus="OnVarEditLostFocus" />
+                    <Button Classes="sec"
+                            IsVisible="{Binding IsBool}"
+                            HorizontalAlignment="Stretch"
+                            MinHeight="28"
+                            Content="{Binding BoolText}"
+                            ToolTip.Tip="Нажмите, чтобы переключить"
+                            Command="{Binding $parent[Window].((vm:CompanionViewModel)DataContext).ToggleVarCommand}"
+                            CommandParameter="{Binding}" />
+                    <TextBlock IsVisible="{Binding IsReadOnlyValue}"
+                               Text="{Binding Value}"
+                               ToolTip.Tip="{Binding Value}"
+                               FontSize="12"
+                               Foreground="{StaticResource TextSecondary}"
+                               TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center" />
+                    <TextBlock IsVisible="{Binding Missing}"
+                               Text="сейчас нет"
+                               ToolTip.Tip="В этом сохранении такой переменной нет"
+                               FontSize="12"
+                               Foreground="{StaticResource TextMuted}"
+                               VerticalAlignment="Center" />
+                </Panel>
+                <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2"
+                           IsVisible="{Binding HasError}"
+                           Text="{Binding Error}"
+                           FontSize="11.5"
+                           Foreground="{StaticResource DangerTextBrush}"
+                           TextWrapping="Wrap"
+                           Margin="2,2,0,2" />
+            </Grid>
+        </DataTemplate>
+    </Window.Resources>
+
+    <Window.Styles>
+        <!-- Вкладки: те же «фильтры» с подчёркиванием, но крупнее -->
+        <Style Selector="RadioButton.tab">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Padding" Value="0,8,0,7" />
+        </Style>
+
+        <!-- Кнопка «поверх игры» в шапке -->
+        <Style Selector="ToggleButton.pin">
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="{StaticResource RadiusS}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Foreground" Value="{StaticResource TextMuted}" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="ToggleButton.pin:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource FillHoverStrong}" />
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+        <Style Selector="ToggleButton.pin:checked /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+        </Style>
+        <Style Selector="ToggleButton.pin:checked:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource FillHoverStrong}" />
+            <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+        </Style>
+
+        <!-- Абзац прохождения. Полоса слева есть всегда (прозрачная) — чтобы
+             подсветка выбора не сдвигала текст. -->
+        <Style Selector="Border.para">
+            <Setter Property="Padding" Value="8,2,6,2" />
+            <Setter Property="CornerRadius" Value="3" />
+            <Setter Property="BorderThickness" Value="2,0,0,0" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Border.para.gap">
+            <Setter Property="Margin" Value="0,10,0,0" />
+        </Style>
+        <Style Selector="Border.para.choice">
+            <Setter Property="Background" Value="#3D5E9E2F" />
+            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+        </Style>
+        <Style Selector="Border.para.match">
+            <Setter Property="Background" Value="#2EE0A33A" />
+        </Style>
+        <Style Selector="Border.para.current">
+            <Setter Property="Background" Value="#70E0A33A" />
+        </Style>
+        <Style Selector="SelectableTextBlock.ptext">
+            <Setter Property="FontSize" Value="13.5" />
+            <Setter Property="LineHeight" Value="20" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="Foreground" Value="{StaticResource TextBody}" />
+        </Style>
+        <Style Selector="SelectableTextBlock.ptext.h">
+            <Setter Property="FontSize" Value="15" />
+            <Setter Property="LineHeight" Value="22" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+        <Style Selector="Button.link">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0,1" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+        </Style>
+        <Style Selector="Button.link:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+
+        <!-- Вариант выбора -->
+        <Style Selector="Border.choice">
+            <Setter Property="Background" Value="{StaticResource BgCard}" />
+            <Setter Property="BorderBrush" Value="{StaticResource StrokeHairline}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="{StaticResource RadiusM}" />
+            <Setter Property="Padding" Value="11,8" />
+            <Setter Property="Margin" Value="0,0,0,6" />
+        </Style>
+        <Style Selector="Border.choice.cap">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="2,2,2,4" />
+        </Style>
+        <Style Selector="Border.choice.dim">
+            <Setter Property="Opacity" Value="0.62" />
+        </Style>
+
+        <!-- Переменные -->
+        <Style Selector="Button.star">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="{StaticResource RadiusS}" />
+            <Setter Property="Foreground" Value="{StaticResource TextMuted}" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBox.varedit">
+            <Setter Property="MinHeight" Value="28" />
+            <Setter Property="Padding" Value="7,4" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.refine">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="8,3" />
+            <Setter Property="MinHeight" Value="24" />
+            <Setter Property="Margin" Value="0,0,6,6" />
+            <Setter Property="CornerRadius" Value="{StaticResource RadiusPill}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.tool">
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="Margin" Value="6,0,0,0" />
+        </Style>
+    </Window.Styles>
+
+    <!-- 1px рамка окна без системной кромки -->
+    <Border BorderBrush="{StaticResource StrokeFrame}" BorderThickness="1">
+    <Grid>
+    <DockPanel>
+
+        <!-- Шапка: игра, «поверх окон», папка, закрыть. За неё окно перетаскивают. -->
+        <Border DockPanel.Dock="Top"
+                Background="Transparent"
+                Padding="14,7,6,3"
+                PointerPressed="OnTitleBarPointerPressed">
+            <DockPanel>
+                <Button x:Name="CloseButton" DockPanel.Dock="Right" Classes="winclose"
+                        ToolTip.Tip="Закрыть"
+                        Click="OnCloseClicked">
+                    <PathIcon Data="{x:Static h:IconPack.Close}" Width="10" Height="10" />
+                </Button>
+                <ToggleButton x:Name="PinButton" DockPanel.Dock="Right" Classes="pin"
+                              IsChecked="True"
+                              ToolTip.Tip="Держать окно поверх игры"
+                              Click="OnPinClicked">
+                    <PathIcon Data="{x:Static h:IconPack.Pin}" Width="13" Height="13" />
+                </ToggleButton>
+                <Button DockPanel.Dock="Right" Classes="winclose"
+                        ToolTip.Tip="Папка с заметками и прохождениями этой игры"
+                        Command="{Binding OpenFolderCommand}">
+                    <PathIcon Data="{x:Static h:IconPack.Folder}" Width="13" Height="13" />
+                </Button>
+                <TextBlock Text="{Binding GameTitle}"
+                           FontSize="14" FontWeight="SemiBold"
+                           Foreground="{StaticResource TextPrimary}"
+                           TextTrimming="CharacterEllipsis"
+                           VerticalAlignment="Center"
+                           IsHitTestVisible="False" />
+            </DockPanel>
+        </Border>
+
+        <!-- Вкладки -->
+        <Border DockPanel.Dock="Top"
+                BorderBrush="{StaticResource StrokeHairline}" BorderThickness="0,0,0,1"
+                Padding="14,0">
+            <StackPanel Orientation="Horizontal" Spacing="18">
+                <RadioButton x:Name="TabNotes" Classes="filter tab" GroupName="CompanionTab" Content="Заметки"
+                             IsChecked="{Binding IsNotesTab, Mode=TwoWay}" />
+                <RadioButton x:Name="TabGuide" Classes="filter tab" GroupName="CompanionTab" Content="Прохождение"
+                             IsChecked="{Binding IsGuideTab, Mode=TwoWay}" />
+                <RadioButton x:Name="TabChoices" Classes="filter tab" GroupName="CompanionTab" Content="Выборы"
+                             IsChecked="{Binding IsChoicesTab, Mode=TwoWay}" />
+                <RadioButton x:Name="TabVars" Classes="filter tab" GroupName="CompanionTab" Content="Переменные"
+                             IsChecked="{Binding IsVarsTab, Mode=TwoWay}" />
+            </StackPanel>
+        </Border>
+
+        <!-- Подвал -->
+        <Border DockPanel.Dock="Bottom"
+                BorderBrush="{StaticResource StrokeHairline}" BorderThickness="0,1,0,0"
+                Padding="14,5,14,6">
+            <TextBlock Classes="hint" Text="Esc — вернуться в игру" />
+        </Border>
+
+        <!-- Игра не на связи (для «Выборов» и «Переменных») -->
+        <Border DockPanel.Dock="Top"
+                IsVisible="{Binding ShowLinkBanner}"
+                Background="#1FE0A33A"
+                BorderBrush="#33E0A33A" BorderThickness="0,0,0,1"
+                Padding="14,8">
+            <TextBlock Text="{Binding LinkMessage}"
+                       FontSize="12" LineHeight="17"
+                       Foreground="#FFEBCB8B"
+                       TextWrapping="Wrap" />
+        </Border>
+
+        <Grid>
+
+            <!-- ================= Заметки ================= -->
+            <DockPanel IsVisible="{Binding IsNotesTab}" Margin="14,10,14,10">
+                <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                    <TextBlock DockPanel.Dock="Right" Classes="hint"
+                               Text="{Binding NotesStatus}"
+                               VerticalAlignment="Center" />
+                    <Button x:Name="QuickNoteButton" Classes="sec" HorizontalAlignment="Left"
+                            Content="Записать момент"
+                            ToolTip.Tip="Добавить в заметки время и реплику, которая сейчас на экране игры"
+                            Command="{Binding QuickNoteCommand}" />
+                </DockPanel>
+                <TextBox x:Name="NotesBox"
+                         Text="{Binding NotesText, Mode=TwoWay}"
+                         AcceptsReturn="True"
+                         TextWrapping="Wrap"
+                         FontSize="13.5"
+                         Padding="10,8"
+                         VerticalContentAlignment="Top"
+                         PlaceholderText="Мысли по ходу игры: развилки, коды, что проверить в другой раз…" />
+            </DockPanel>
+
+            <!-- ================= Прохождение ================= -->
+            <DockPanel IsVisible="{Binding IsGuideTab}">
+                <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto,Auto" Margin="14,10,14,0">
+                    <ComboBox x:Name="GuideCombo" ItemsSource="{Binding Guides}"
+                              SelectedItem="{Binding SelectedGuide, Mode=TwoWay}"
+                              HorizontalAlignment="Stretch"
+                              PlaceholderText="Прохождений пока нет" />
+                    <Button x:Name="GuideAddButton" Grid.Column="1" Classes="sec tool"
+                            Content="Файл…"
+                            ToolTip.Tip="Добавить прохождение с диска: текст, картинку, PDF, документ"
+                            Command="{Binding AddGuideCommand}" />
+                    <Button x:Name="GuidePasteButton" Grid.Column="2" Classes="sec tool"
+                            Content="Вставить"
+                            ToolTip.Tip="Сделать прохождение из текста или ссылки, скопированных в буфер обмена"
+                            Command="{Binding PasteGuideCommand}" />
+                    <Button x:Name="GuideRemoveButton" Grid.Column="3" Classes="sec tool"
+                            ToolTip.Tip="Убрать это прохождение"
+                            IsEnabled="{Binding HasSelectedGuide}"
+                            Command="{Binding RemoveGuideCommand}">
+                        <PathIcon Data="{x:Static h:IconPack.Delete}" Width="13" Height="13" />
+                    </Button>
+                </Grid>
+
+                <TextBlock DockPanel.Dock="Top"
+                           IsVisible="{Binding HasGuideNotice}"
+                           Text="{Binding GuideNotice}"
+                           FontSize="12" LineHeight="17"
+                           Foreground="#FFEBCB8B"
+                           TextWrapping="Wrap"
+                           Margin="14,8,14,0" />
+
+                <!-- Поиск по тексту -->
+                <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto,Auto"
+                      IsVisible="{Binding IsGuideText}" Margin="14,8,14,0">
+                    <TextBox x:Name="GuideSearchBox" Classes="underline"
+                             Text="{Binding GuideSearch, Mode=TwoWay}"
+                             FontSize="13"
+                             PlaceholderText="Поиск по тексту (Ctrl+F)"
+                             KeyDown="OnGuideSearchKeyDown" />
+                    <TextBlock Grid.Column="1" Classes="hint"
+                               Text="{Binding GuideSearchInfo}"
+                               VerticalAlignment="Center" Margin="8,0,4,0" />
+                    <Button Grid.Column="2" Classes="ghost" Padding="5"
+                            ToolTip.Tip="Предыдущее совпадение (Shift+F3)"
+                            Command="{Binding PrevMatchCommand}">
+                        <PathIcon Data="{x:Static h:IconPack.ChevronUp}" Width="12" Height="12" />
+                    </Button>
+                    <Button Grid.Column="3" Classes="ghost" Padding="5"
+                            ToolTip.Tip="Следующее совпадение (F3)"
+                            Command="{Binding NextMatchCommand}">
+                        <PathIcon Data="{x:Static h:IconPack.ChevronDown}" Width="12" Height="12" />
+                    </Button>
+                </Grid>
+
+                <DockPanel DockPanel.Dock="Top" IsVisible="{Binding IsGuideText}" Margin="14,6,14,0">
+                    <TextBlock DockPanel.Dock="Right" Classes="hint"
+                               Text="{Binding FollowInfo}"
+                               VerticalAlignment="Center" Margin="8,0,0,0" />
+                    <CheckBox x:Name="FollowBox" IsChecked="{Binding FollowChoice, Mode=TwoWay}"
+                              FontSize="12.5"
+                              Content="Следить за выбором в игре"
+                              ToolTip.Tip="Когда в игре появляется выбор, прохождение само прокручивается к месту, где названы его варианты. Работает с играми на Ren'Py." />
+                </DockPanel>
+
+                <Grid Margin="0,8,0,0">
+                    <!-- Пусто -->
+                    <TextBlock IsVisible="{Binding !HasGuides}"
+                               Text="Добавьте прохождение — файл с диска (текст, картинка, PDF) или текст из буфера обмена. Оно будет под рукой, пока вы играете."
+                               FontSize="13" LineHeight="20"
+                               Foreground="{StaticResource TextTertiary}"
+                               TextWrapping="Wrap" TextAlignment="Center"
+                               VerticalAlignment="Center" Margin="36,0" />
+
+                    <!-- Текст -->
+                    <ScrollViewer x:Name="GuideScroll"
+                                  IsVisible="{Binding IsGuideText}"
+                                  HorizontalScrollBarVisibility="Disabled">
+                        <ItemsControl x:Name="GuideList"
+                                      ItemsSource="{Binding Paragraphs}"
+                                      Margin="8,0,10,14">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <VirtualizingStackPanel />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:GuideParagraph">
+                                    <Border Classes="para"
+                                            Classes.gap="{Binding SpaceBefore}"
+                                            Classes.choice="{Binding IsChoice}"
+                                            Classes.match="{Binding IsMatch}"
+                                            Classes.current="{Binding IsCurrent}">
+                                        <StackPanel>
+                                            <Border IsVisible="{Binding IsRule}"
+                                                    Height="1" Margin="0,6"
+                                                    Background="{StaticResource StrokeControl}" />
+                                            <SelectableTextBlock Classes="ptext"
+                                                                 Classes.h="{Binding IsHeading}"
+                                                                 IsVisible="{Binding !IsRule}"
+                                                                 Text="{Binding Text}" />
+                                            <ItemsControl IsVisible="{Binding HasLinks}"
+                                                          ItemsSource="{Binding Links}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="h:GuideLink">
+                                                        <Button Classes="link"
+                                                                ToolTip.Tip="{Binding Url}"
+                                                                Command="{Binding $parent[Window].((vm:CompanionViewModel)DataContext).OpenLinkCommand}"
+                                                                CommandParameter="{Binding}">
+                                                            <TextBlock Text="{Binding Title, StringFormat='↗ {0}'}"
+                                                                       TextTrimming="CharacterEllipsis" />
+                                                        </Button>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+
+                    <!-- Картинка: по ширине окна; щелчок — в полный размер и обратно -->
+                    <ScrollViewer x:Name="GuideImageScroll"
+                                  IsVisible="{Binding IsGuideImage}"
+                                  HorizontalScrollBarVisibility="Disabled">
+                        <Image x:Name="GuideImageView"
+                               Source="{Binding GuideImage}"
+                               Stretch="Uniform" StretchDirection="DownOnly"
+                               VerticalAlignment="Top"
+                               Margin="14,0,10,14"
+                               Cursor="Hand"
+                               ToolTip.Tip="Щелчок — в полный размер и обратно"
+                               Tapped="OnGuideImageTapped" />
+                    </ScrollViewer>
+
+                    <!-- Не показать здесь: сообщение и «Открыть» -->
+                    <StackPanel IsVisible="{Binding HasGuideMessage}"
+                                VerticalAlignment="Center" Spacing="12" Margin="36,0">
+                        <TextBlock Text="{Binding GuideMessage}"
+                                   FontSize="13" LineHeight="20"
+                                   Foreground="{StaticResource TextTertiary}"
+                                   TextWrapping="Wrap" TextAlignment="Center" />
+                        <Button Classes="sec" HorizontalAlignment="Center"
+                                IsVisible="{Binding IsGuideOther}"
+                                Content="Открыть"
+                                Command="{Binding OpenGuideExternallyCommand}" />
+                    </StackPanel>
+                </Grid>
+            </DockPanel>
+
+            <!-- ================= Выборы ================= -->
+            <DockPanel IsVisible="{Binding IsChoicesTab}">
+                <CheckBox x:Name="SpoilersBox" DockPanel.Dock="Top" Margin="14,8,14,0"
+                          IsChecked="{Binding Spoilers, Mode=TwoWay}"
+                          FontSize="12.5"
+                          Content="Показывать подсказки (спойлеры)"
+                          ToolTip.Tip="Что изменит каждый вариант, при каких условиях он доступен и какие варианты игра сейчас скрывает." />
+                <TextBlock DockPanel.Dock="Top"
+                           IsVisible="{Binding ChoicesNote, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           Text="{Binding ChoicesNote}"
+                           FontSize="13" LineHeight="20"
+                           Foreground="{StaticResource TextTertiary}"
+                           TextWrapping="Wrap"
+                           Margin="14,10,14,0" />
+                <ScrollViewer HorizontalScrollBarVisibility="Disabled" Margin="0,10,0,0">
+                    <ItemsControl ItemsSource="{Binding Choices}" Margin="14,0,10,14">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:ChoiceRow">
+                                <Border Classes="choice"
+                                        Classes.cap="{Binding IsCaption}"
+                                        Classes.dim="{Binding IsDimmed}">
+                                    <StackPanel Spacing="3">
+                                        <DockPanel>
+                                            <TextBlock DockPanel.Dock="Right"
+                                                       IsVisible="{Binding Seen}"
+                                                       Text="уже выбирали"
+                                                       FontSize="11"
+                                                       Foreground="{StaticResource AccentTextBrush}"
+                                                       VerticalAlignment="Top"
+                                                       Margin="10,2,0,0" />
+                                            <TextBlock Text="{Binding Text}"
+                                                       FontSize="13.5" LineHeight="19"
+                                                       Foreground="{StaticResource TextPrimary}"
+                                                       TextWrapping="Wrap" />
+                                        </DockPanel>
+                                        <TextBlock IsVisible="{Binding HasOriginal}"
+                                                   Text="{Binding Original, StringFormat='в сценарии: {0}'}"
+                                                   Classes="hint" />
+                                        <TextBlock IsVisible="{Binding HasState}"
+                                                   Text="{Binding StateText}"
+                                                   FontSize="11.5"
+                                                   Foreground="{StaticResource AmberBrush}" />
+                                        <TextBlock IsVisible="{Binding HasCondition}"
+                                                   Text="{Binding Condition, StringFormat='если {0}'}"
+                                                   FontFamily="Consolas, Courier New, monospace"
+                                                   FontSize="12"
+                                                   Foreground="{StaticResource TextSecondary}"
+                                                   TextWrapping="Wrap" />
+                                        <TextBlock IsVisible="{Binding HasEffects}"
+                                                   Text="{Binding Effects}"
+                                                   FontFamily="Consolas, Courier New, monospace"
+                                                   FontSize="12" LineHeight="17"
+                                                   Foreground="{StaticResource AccentTextBrush}"
+                                                   TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </DockPanel>
+
+            <!-- ================= Переменные ================= -->
+            <DockPanel IsVisible="{Binding IsVarsTab}">
+                <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" Margin="14,10,14,0">
+                    <TextBox x:Name="VarQueryBox"
+                             Text="{Binding VarQuery, Mode=TwoWay}"
+                             FontSize="13"
+                             MinHeight="32"
+                             VerticalContentAlignment="Center"
+                             PlaceholderText="Число или часть имени"
+                             KeyDown="OnVarQueryKeyDown" />
+                    <Button x:Name="VarSearchButton" Grid.Column="1" Classes="accent tool" MinWidth="72"
+                            Content="Найти"
+                            IsEnabled="{Binding CanSearchVars}"
+                            ToolTip.Tip="Число — ищем переменные с таким значением. Слово — ищем по имени."
+                            Command="{Binding SearchVarsCommand}" />
+                    <Button Grid.Column="2" Classes="sec tool"
+                            Content="Все числа"
+                            IsEnabled="{Binding CanSearchVars}"
+                            ToolTip.Tip="Запомнить все числа игры. Потом сыграйте дальше и отсейте: выросло, упало, изменилось."
+                            Command="{Binding SnapshotVarsCommand}" />
+                </Grid>
+
+                <TextBlock DockPanel.Dock="Top"
+                           IsVisible="{Binding VarStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           Text="{Binding VarStatus}"
+                           Classes="hint"
+                           Margin="14,7,14,0" />
+
+                <WrapPanel DockPanel.Dock="Top" IsVisible="{Binding CanRefine}" Margin="14,7,14,0">
+                    <TextBlock Classes="hint" Text="Отсеять:" VerticalAlignment="Center" Margin="0,0,8,6" />
+                    <Button Classes="refine" Content="равно числу"
+                            IsEnabled="{Binding CanSearchVars}"
+                            ToolTip.Tip="Оставить те, что сейчас равны числу из поля поиска"
+                            Command="{Binding RefineVarsCommand}" CommandParameter="eq" />
+                    <Button Classes="refine" Content="выросло"
+                            IsEnabled="{Binding CanSearchVars}"
+                            Command="{Binding RefineVarsCommand}" CommandParameter="up" />
+                    <Button Classes="refine" Content="упало"
+                            IsEnabled="{Binding CanSearchVars}"
+                            Command="{Binding RefineVarsCommand}" CommandParameter="down" />
+                    <Button Classes="refine" Content="изменилось"
+                            IsEnabled="{Binding CanSearchVars}"
+                            Command="{Binding RefineVarsCommand}" CommandParameter="changed" />
+                    <Button Classes="refine" Content="не изменилось"
+                            IsEnabled="{Binding CanSearchVars}"
+                            Command="{Binding RefineVarsCommand}" CommandParameter="same" />
+                </WrapPanel>
+
+                <TextBlock DockPanel.Dock="Bottom"
+                           IsVisible="{Binding HasVarHint}"
+                           Text="{Binding VarHint}"
+                           FontSize="12" LineHeight="17"
+                           Foreground="#FFEBCB8B"
+                           TextWrapping="Wrap"
+                           Margin="14,6,14,8" />
+
+                <ScrollViewer HorizontalScrollBarVisibility="Disabled" Margin="0,8,0,0">
+                    <StackPanel Margin="12,0,10,14">
+                        <TextBlock IsVisible="{Binding InMainMenu}"
+                                   Text="Игра в главном меню: здесь пока значения по умолчанию. Начните или загрузите игру."
+                                   FontSize="12" LineHeight="17"
+                                   Foreground="#FFEBCB8B"
+                                   TextWrapping="Wrap"
+                                   Margin="2,0,0,10" />
+
+                        <TextBlock Classes="section sm" Text="ИЗБРАННОЕ"
+                                   IsVisible="{Binding HasFavorites}" Margin="2,0,0,4" />
+                        <ItemsControl ItemsSource="{Binding Favorites}"
+                                      ItemTemplate="{StaticResource VarRowTemplate}"
+                                      IsVisible="{Binding HasFavorites}"
+                                      Margin="0,0,0,12" />
+
+                        <DockPanel IsVisible="{Binding HasVarResults}" Margin="2,0,0,4">
+                            <Button DockPanel.Dock="Right" Classes="ghost"
+                                    Content="обновить значения"
+                                    Command="{Binding RefreshVarsCommand}" />
+                            <TextBlock Classes="section sm" Text="НАЙДЕНО" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <ItemsControl ItemsSource="{Binding VarResults}"
+                                      ItemTemplate="{StaticResource VarRowTemplate}"
+                                      IsVisible="{Binding HasVarResults}" />
+                        <Button Classes="sec" HorizontalAlignment="Left" Margin="2,8,0,0"
+                                IsVisible="{Binding HasMoreVars}"
+                                Content="Показать ещё"
+                                Command="{Binding MoreVarsCommand}" />
+
+                        <TextBlock Classes="section sm" Text="ЖУРНАЛ ПРАВОК"
+                                   IsVisible="{Binding HasJournal}" Margin="2,16,0,4" />
+                        <ItemsControl ItemsSource="{Binding Journal}" IsVisible="{Binding HasJournal}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:JournalRow">
+                                    <DockPanel Margin="2,2,0,2">
+                                        <Button DockPanel.Dock="Right" Classes="ghost"
+                                                Content="вернуть"
+                                                ToolTip.Tip="Вернуть значение, которое было до правки"
+                                                Command="{Binding $parent[Window].((vm:CompanionViewModel)DataContext).UndoJournalCommand}"
+                                                CommandParameter="{Binding}" />
+                                        <TextBlock Text="{Binding Summary}"
+                                                   ToolTip.Tip="{Binding Summary}"
+                                                   FontSize="12.5"
+                                                   Foreground="{StaticResource TextBody}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center" />
+                                    </DockPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <TextBlock Classes="hint" Margin="2,16,0,0"
+                                   Text="Как найти значение. Введите число, которое видите в игре (например, деньги), и нажмите «Найти». Если нашлось много — поиграйте, пока число не изменится, введите новое и нажмите «равно числу». Останется нужная переменная: её можно править прямо в строке и добавить в избранное." />
+                    </StackPanel>
+                </ScrollViewer>
+            </DockPanel>
+        </Grid>
+    </DockPanel>
+
+    <!-- Края для изменения размера (окно без системной рамки). Верхний и правый
+         не заходят на кнопки шапки: иначе клик по краю кнопки начинал бы ресайз. -->
+    <Panel x:Name="ResizeGrips">
+        <Border Height="5" VerticalAlignment="Top" HorizontalAlignment="Stretch" Margin="0,0,110,0"
+                Background="Transparent" Cursor="SizeNorthSouth" Tag="North"
+                PointerPressed="OnResizeEdgePointerPressed" />
+        <Border Height="5" VerticalAlignment="Bottom" HorizontalAlignment="Stretch"
+                Background="Transparent" Cursor="SizeNorthSouth" Tag="South"
+                PointerPressed="OnResizeEdgePointerPressed" />
+        <Border Width="5" VerticalAlignment="Stretch" HorizontalAlignment="Left"
+                Background="Transparent" Cursor="SizeWestEast" Tag="West"
+                PointerPressed="OnResizeEdgePointerPressed" />
+        <Border Width="5" VerticalAlignment="Stretch" HorizontalAlignment="Right" Margin="0,40,0,0"
+                Background="Transparent" Cursor="SizeWestEast" Tag="East"
+                PointerPressed="OnResizeEdgePointerPressed" />
+        <Border Width="9" Height="9" HorizontalAlignment="Left" VerticalAlignment="Top"
+                Background="Transparent" Cursor="TopLeftCorner" Tag="NorthWest"
+                PointerPressed="OnResizeEdgePointerPressed" />
+        <Border Width="9" Height="9" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                Background="Transparent" Cursor="BottomLeftCorner" Tag="SouthWest"
+                PointerPressed="OnResizeEdgePointerPressed" />
+        <Border Width="12" Height="12" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                Background="Transparent" Cursor="BottomRightCorner" Tag="SouthEast"
+                PointerPressed="OnResizeEdgePointerPressed" />
+    </Panel>
+    </Grid>
+    </Border>
+</Window>
