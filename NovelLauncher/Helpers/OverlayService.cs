@@ -18,6 +18,11 @@ namespace NovelLauncher.Helpers;
 /// и рисует тост «Скриншот сохранён» прямо в кадре игры — виден и в
 /// эксклюзивном fullscreen, где topmost-окно физически не отрисуется.
 ///
+/// В играх на Ren'Py DLL ещё и перехватывает Shift+Tab: по нему открывается
+/// меню оверлея (пропуск, откат, галерея, консоль). Меню рисует сама игра —
+/// DLL загружает в неё агент nl_agent.py из папки overlay; лаунчер в этом
+/// не участвует.
+///
 /// Команды уходят по именованному pipe \\.\pipe\NL.OVL.&lt;pid&gt; ("SHOW").
 /// Всё best-effort: любая ошибка = «оверлея нет», лаунчер и игра не
 /// пострадают — используется Avalonia-тост ShotToastWindow как раньше.
@@ -132,10 +137,10 @@ public static class OverlayService
     }
 
     /// <summary>
-    /// CHEAT: выполняет Python-код в главном потоке Ren'Py (DLL ставит код
-    /// в очередь, его забирает насос в config.periodic_callbacks; ждёт до 3 с).
-    /// Ответ "OK" / "ERR:n" (n — PYRC_* из overlay.cpp) / null (нет оверлея
-    /// либо pipe мёртв).
+    /// CHEAT: выполняет Python-код в главном потоке Ren'Py (DLL передаёт код
+    /// агенту nl_agent.py, тот выполняет его на тике config.periodic_callbacks;
+    /// ждёт до 3 с). Ответ "OK", "OK текст" (если код задал nl_text) / "ERR:n"
+    /// (n — PYRC_* из overlay.cpp) / null (нет оверлея либо pipe мёртв).
     /// </summary>
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public static string? Cheat(int pid, string pythonCode)
@@ -188,28 +193,6 @@ public static class OverlayService
             _active.TryRemove(pid, out _);
             return null;
         }
-    }
-
-    /// <summary>
-    /// Разблокировка галерей Ren'Py — шлёт unlock_gallery.py из overlay\.
-    /// Возвращает текст результата для показа пользователю (или ошибку).
-    /// </summary>
-    public static string UnlockGallery(int pid)
-    {
-        if (!OperatingSystem.IsWindows()) return "Оверлей недоступен.";
-        if (!_active.ContainsKey(pid))
-            return "Оверлей не заинжектен в эту игру.";
-        var file = Path.Combine(Dir, "unlock_gallery.py");
-        if (!File.Exists(file))
-            return "Не найден overlay\\unlock_gallery.py";
-        var reply = Cheat(pid, File.ReadAllText(file));
-        return reply switch
-        {
-            "OK" => "Галерея разблокирована",
-            null => "Оверлей не ответил",
-            { } r when r.StartsWith("ERR:") => $"Код ошибки: {r}",
-            { } r => r,
-        };
     }
 
     /// <summary>true — цель 32-битная (WOW64): нужен x86-инжектор и x86-DLL.</summary>

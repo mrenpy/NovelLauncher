@@ -26,7 +26,7 @@
        не пропускает .dll/.exe через CopyToPublishDirectory). -->
   <Target Name="CopyNativeOverlay" AfterTargets="Publish">
     <ItemGroup>
-      <_NativeOverlay Include="Native\overlay\out\overlay_x64.dll;Native\overlay\out\overlay_x86.dll;Native\overlay\out\nl_inject_x64.exe;Native\overlay\out\nl_inject_x86.exe;Native\overlay\res\toast.png;Native\overlay\res\unlock_gallery.py" />
+      <_NativeOverlay Include="Native\overlay\out\overlay_x64.dll;Native\overlay\out\overlay_x86.dll;Native\overlay\out\nl_inject_x64.exe;Native\overlay\out\nl_inject_x86.exe;Native\overlay\res\toast.png;Native\overlay\res\nl_agent.py" />
     </ItemGroup>
     <Copy SourceFiles="@(_NativeOverlay)" DestinationFolder="$(PublishDir)overlay" SkipUnchangedFiles="true" />
   </Target>
@@ -43,15 +43,16 @@
     <AvaloniaResource Include="Assets\**" />
   </ItemGroup>
 
-  <!-- Нативный оверлей: overlay_xNN.dll + инжекторы + спрайт тоста
-       кладутся рядом с exe (портативно). Собираются Native\overlay\build.ps1. -->
+  <!-- Нативный оверлей: overlay_xNN.dll + инжекторы + спрайт тоста + агент меню
+       для Ren'Py (nl_agent.py) кладутся рядом с exe (портативно).
+       DLL и инжекторы собираются Native\overlay\build.ps1. -->
   <ItemGroup>
     <None Update="Native\overlay\out\overlay_x64.dll" Link="overlay\overlay_x64.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Native\overlay\out\overlay_x86.dll" Link="overlay\overlay_x86.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Native\overlay\out\nl_inject_x64.exe" Link="overlay\nl_inject_x64.exe" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Native\overlay\out\nl_inject_x86.exe" Link="overlay\nl_inject_x86.exe" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Native\overlay\res\toast.png" Link="overlay\toast.png" CopyToOutputDirectory="PreserveNewest" />
-    <None Update="Native\overlay\res\unlock_gallery.py" Link="overlay\unlock_gallery.py" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Native\overlay\res\nl_agent.py" Link="overlay\nl_agent.py" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
