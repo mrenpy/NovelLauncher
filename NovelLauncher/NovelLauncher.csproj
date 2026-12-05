@@ -18,7 +18,7 @@
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <DebugType>embedded</DebugType>
     <!-- Код заранее скомпилирован в машинный: запуск в ~2.5 раза быстрее
-         и меньше нагрузки на CPU при старте (exe крупнее: ~160 МБ вместо ~107). -->
+         и меньше нагрузки на CPU при старте (exe крупнее: ~168 МБ вместо ~109). -->
     <PublishReadyToRun>true</PublishReadyToRun>
   </PropertyGroup>
 
@@ -67,6 +67,7 @@
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="8.0.33" />
     <PackageReference Include="Microsoft.Win32.SystemEvents" Version="8.0.0" />
+    <PackageReference Include="PdfPig" Version="0.1.16" />
     <PackageReference Include="System.Drawing.Common" Version="8.0.10" />
   </ItemGroup>
 </Project>

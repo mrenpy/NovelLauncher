@@ -70,7 +70,7 @@
 </p>
 
 - **Заметки** — блокнот игры с автосохранением. Кнопка «Записать момент» добавляет время и реплику, которая сейчас на экране.
-- **Прохождение** — читалка: текст (`txt`, `md`, сохранённая веб-страница), картинки, текст или ссылка из буфера обмена; PDF и документы открываются в своей программе. Есть поиск и запоминание места. В играх на Ren'Py текст сам прокручивается к выбору, который сейчас на экране.
+- **Прохождение** — читалка: текст (`txt`, `md`, сохранённая веб-страница), PDF и документы Word (`docx`), картинки, текст или ссылка из буфера обмена. Из PDF и Word показывается текст, а сам документ с картинками открывается кнопкой в своей программе — как и остальные форматы (`doc`, `rtf`, `epub`…). Есть поиск и запоминание места. В играх на Ren'Py текст сам прокручивается к выбору, который сейчас на экране.
 - **Выборы** (Ren'Py) — варианты текущего выбора с отметкой «уже выбирали». По желанию — подсказки: что изменит каждый вариант, условия и скрытые варианты.
 - **Переменные** (Ren'Py) — поиск по значению или имени, отсев «выросло / упало / равно», правка прямо в строке, избранное и журнал правок с отменой.
 
@@ -143,7 +143,7 @@ powershell -File NovelLauncher\Native\overlay\build.ps1
 
 ## Технологии
 
-.NET 8, Avalonia 12, CommunityToolkit.Mvvm, Entity Framework Core + SQLite, C++ / MinHook.
+.NET 8, Avalonia 12, CommunityToolkit.Mvvm, Entity Framework Core + SQLite, PdfPig, C++ / MinHook.
 
 ## Лицензия
 
@@ -153,8 +153,9 @@ powershell -File NovelLauncher\Native\overlay\build.ps1
 
 - [MinHook](https://github.com/TsudaKageyu/minhook) © 2009–2017 Tsuda Kageyu, лицензия BSD 2-Clause.
 - Hacker Disassembler Engine © 2008–2009 Vyacheslav Patkov, лицензия BSD 2-Clause.
+- [PdfPig](https://github.com/UglyToad/PdfPig) © UglyToad, лицензия [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) — чтение текста из PDF.
 
-Тексты их лицензий находятся в заголовках файлов в `NovelLauncher/Native/overlay/minhook/`.
+Тексты лицензий MinHook и Hacker Disassembler Engine находятся в заголовках файлов в `NovelLauncher/Native/overlay/minhook/`.
 
 ### О скриншотах
 

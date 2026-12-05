@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
@@ -30,6 +31,7 @@ public partial class CompanionViewModel
     private int _matchPos = -1;
     private int _guideLoadId;
     private int _guideTop;
+    private CancellationTokenSource? _guideCancel;
 
     /// <summary>Меню игры, по которому прохождение уже прокручено.</summary>
     private string _followMenu = string.Empty;
@@ -40,7 +42,8 @@ public partial class CompanionViewModel
     public ObservableCollection<GuideFile> Guides { get; } = new();
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasSelectedGuide), nameof(IsGuideText), nameof(IsGuideImage), nameof(IsGuideOther))]
+    [NotifyPropertyChangedFor(nameof(HasSelectedGuide), nameof(IsGuideText), nameof(IsGuideImage), nameof(IsGuideOther),
+        nameof(IsGuideDocument), nameof(CanOpenOriginal))]
     private GuideFile? _selectedGuide;
 
     [ObservableProperty]
@@ -51,6 +54,10 @@ public partial class CompanionViewModel
 
     [ObservableProperty]
     private bool _guideLoading;
+
+    /// <summary>Документ читается дольше мгновения: показываем, что окно не зависло.</summary>
+    [ObservableProperty]
+    private bool _guideBusy;
 
     /// <summary>Сообщение вместо содержимого: не тот формат, не открылся.</summary>
     [ObservableProperty]
@@ -80,6 +87,12 @@ public partial class CompanionViewModel
     public bool IsGuideText => SelectedGuide?.Kind == GuideKind.Text;
     public bool IsGuideImage => SelectedGuide?.Kind == GuideKind.Image;
     public bool IsGuideOther => SelectedGuide?.Kind == GuideKind.Other;
+
+    /// <summary>Показан текст из документа (docx, pdf): оригинал с картинками открывается отдельно.</summary>
+    public bool IsGuideDocument =>
+        SelectedGuide is { Kind: GuideKind.Text } guide && GuideDocument.IsDocument(guide.Path);
+
+    public bool CanOpenOriginal => IsGuideOther || IsGuideDocument;
     public bool HasGuideMessage => GuideMessage.Length > 0;
     public bool HasGuideNotice => GuideNotice.Length > 0;
 
@@ -102,6 +115,8 @@ public partial class CompanionViewModel
     private async Task LoadGuideAsync(GuideFile? file)
     {
         var id = ++_guideLoadId;
+        CancelGuideLoad();
+        GuideBusy = false;
         _matches.Clear();
         _choiceMarks.Clear();
         _matchPos = -1;
@@ -135,7 +150,18 @@ public partial class CompanionViewModel
         {
             if (file.Kind == GuideKind.Text)
             {
-                var lines = await Task.Run(() => GuideDocument.Load(file.Path));
+                IReadOnlyList<GuideLine> lines;
+                if (GuideDocument.IsDocument(file.Path))
+                {
+                    _guideCancel = new CancellationTokenSource();
+                    var cancel = _guideCancel.Token;
+                    _ = ShowGuideBusyLater(id);
+                    lines = await RunQuietly(() => GuideDocument.Load(file.Path, cancel));
+                }
+                else
+                {
+                    lines = await Task.Run(() => GuideDocument.Load(file.Path));
+                }
                 if (id != _guideLoadId || _closed) return;
 
                 var list = new List<GuideParagraph>(lines.Count);
@@ -163,6 +189,14 @@ public partial class CompanionViewModel
                 if (image is null) GuideMessage = "Не удалось открыть картинку.";
             }
         }
+        catch (OperationCanceledException)
+        {
+            // Выбрали другой файл или закрыли окно, не дождавшись.
+        }
+        catch (GuideReadException ex)
+        {
+            if (id == _guideLoadId) GuideMessage = ex.Message;
+        }
         catch (Exception ex)
         {
             if (id == _guideLoadId) GuideMessage = "Не удалось открыть файл: " + ex.Message;
@@ -172,9 +206,56 @@ public partial class CompanionViewModel
             if (id == _guideLoadId)
             {
                 GuideLoading = false;
+                GuideBusy = false;
                 UpdatePolling();
             }
         }
+    }
+
+    private void CancelGuideLoad()
+    {
+        var cancel = _guideCancel;
+        _guideCancel = null;
+        if (cancel is null) return;
+        cancel.Cancel();
+        cancel.Dispose();
+    }
+
+    private async Task ShowGuideBusyLater(int id)
+    {
+        await Task.Delay(350);
+        if (id == _guideLoadId && GuideLoading && !_closed) GuideBusy = true;
+    }
+
+    /// <summary>
+    /// Разбор большого PDF занимает секунды работы процессора, а рядом идёт игра:
+    /// считаем в отдельном потоке с пониженным приоритетом.
+    /// </summary>
+    private static Task<T> RunQuietly<T>(Func<T> work)
+    {
+        var result = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                result.SetResult(work());
+            }
+            catch (OperationCanceledException)
+            {
+                result.SetCanceled();
+            }
+            catch (Exception ex)
+            {
+                result.SetException(ex);
+            }
+        })
+        {
+            IsBackground = true,
+            Priority = ThreadPriority.BelowNormal,
+            Name = "Guide reader"
+        };
+        thread.Start();
+        return result.Task;
     }
 
     private static Bitmap? DecodeImage(string path)

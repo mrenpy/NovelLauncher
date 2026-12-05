@@ -4,17 +4,24 @@ using System.IO;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace NovelLauncher.Helpers;
+
+/// <summary>Файл не прочитался; сообщение можно показать пользователю как есть.</summary>
+public sealed class GuideReadException : Exception
+{
+    public GuideReadException(string message, Exception? inner = null) : base(message, inner) { }
+}
 
 /// <summary>Как показывать файл прохождения.</summary>
 public enum GuideKind
 {
-    /// <summary>Текст (txt, md, html) — читается прямо в окне.</summary>
+    /// <summary>Текст (txt, md, html, а также текст из docx и pdf) — читается прямо в окне.</summary>
     Text,
     /// <summary>Картинка (карта, схема развилок).</summary>
     Image,
-    /// <summary>Документ, который открывает внешняя программа (pdf, docx…).</summary>
+    /// <summary>Документ, который открывает внешняя программа (doc, rtf, epub…).</summary>
     Other
 }
 
@@ -31,7 +38,8 @@ public sealed record GuideLine(string Text, GuideBlock Block, bool SpaceBefore, 
 /// Чтение прохождений: определение вида файла, кодировки и разбор текста на
 /// абзацы. Разметка Markdown понимается по минимуму (заголовки, списки,
 /// ссылки) — этого хватает, чтобы текст читался, а встроенный браузер
-/// лаунчеру не нужен.
+/// лаунчеру не нужен. Из документов Word (docx) и PDF берётся текст — см.
+/// GuideDocument.Docx.cs и GuideDocument.Pdf.cs.
 /// </summary>
 public static partial class GuideDocument
 {
@@ -48,6 +56,13 @@ public static partial class GuideDocument
     private static readonly HashSet<string> ExternalExtensions = new(StringComparer.OrdinalIgnoreCase)
         { ".pdf", ".doc", ".docx", ".rtf", ".odt", ".xls", ".xlsx", ".ods", ".epub", ".djvu" };
 
+    /// <summary>
+    /// Документы, из которых лаунчер сам достаёт текст. Картинок и вёрстки в окне
+    /// нет, поэтому оригинал по-прежнему можно открыть в своей программе.
+    /// </summary>
+    private static readonly HashSet<string> ReadableDocuments = new(StringComparer.OrdinalIgnoreCase)
+        { ".docx", ".pdf" };
+
     /// <summary>Маски для окна выбора файла.</summary>
     public static IReadOnlyList<string> PickerPatterns { get; } = new[]
     {
@@ -60,8 +75,11 @@ public static partial class GuideDocument
     {
         var ext = Path.GetExtension(path);
         if (ImageExtensions.Contains(ext)) return GuideKind.Image;
-        return TextExtensions.Contains(ext) ? GuideKind.Text : GuideKind.Other;
+        return TextExtensions.Contains(ext) || ReadableDocuments.Contains(ext) ? GuideKind.Text : GuideKind.Other;
     }
+
+    /// <summary>Документ (docx, pdf), показанный как текст: у него есть оригинал с картинками.</summary>
+    public static bool IsDocument(string path) => ReadableDocuments.Contains(Path.GetExtension(path));
 
     /// <summary>Можно ли прикрепить файл как прохождение (программы и ярлыки — нельзя).</summary>
     public static bool IsSupported(string path)
@@ -78,16 +96,83 @@ public static partial class GuideDocument
             || (TextExtensions.Contains(ext) && ext.Length > 0);
     }
 
-    /// <summary>Читает текстовое прохождение и разбирает его на абзацы.</summary>
-    public static List<GuideLine> Load(string path)
-    {
-        var text = ReadText(path, out var truncated);
-        var ext = Path.GetExtension(path);
-        if (ext.Equals(".htm", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".html", StringComparison.OrdinalIgnoreCase))
-            text = HtmlToText(text);
+    /// <summary>Сколько разобранных документов помним, пока лаунчер запущен.</summary>
+    private const int RememberedDocuments = 2;
 
-        var lines = Parse(text);
+    private sealed record ParsedDocument(string Path, long Length, DateTime Written, IReadOnlyList<GuideLine> Lines);
+
+    private static readonly List<ParsedDocument> Parsed = new();
+
+    /// <summary>
+    /// Читает прохождение и разбирает его на абзацы. Если документ не читается,
+    /// бросает <see cref="GuideReadException"/> с понятным сообщением.
+    /// </summary>
+    public static IReadOnlyList<GuideLine> Load(string path, CancellationToken cancel = default)
+    {
+        if (!IsDocument(path)) return Read(path, cancel);
+
+        // Большой PDF разбирается секунды, а открывают прохождение много раз за вечер:
+        // окно закрыли и открыли, переключились на картинку и обратно. Разобранный
+        // текст помним, пока файл не изменился.
+        var file = new FileInfo(path);
+        long length;
+        DateTime written;
+        try
+        {
+            length = file.Length;
+            written = file.LastWriteTimeUtc;
+        }
+        catch (IOException)
+        {
+            return Read(path, cancel);
+        }
+
+        lock (Parsed)
+        {
+            var known = Parsed.FindIndex(d => d.Length == length && d.Written == written
+                                              && string.Equals(d.Path, file.FullName, StringComparison.OrdinalIgnoreCase));
+            if (known >= 0)
+            {
+                var hit = Parsed[known];
+                Parsed.RemoveAt(known);
+                Parsed.Add(hit);
+                return hit.Lines;
+            }
+        }
+
+        var lines = Read(path, cancel);
+        lock (Parsed)
+        {
+            Parsed.RemoveAll(d => string.Equals(d.Path, file.FullName, StringComparison.OrdinalIgnoreCase));
+            Parsed.Add(new ParsedDocument(file.FullName, length, written, lines));
+            if (Parsed.Count > RememberedDocuments) Parsed.RemoveAt(0);
+        }
+        return lines;
+    }
+
+    private static List<GuideLine> Read(string path, CancellationToken cancel)
+    {
+        var ext = Path.GetExtension(path);
+        List<GuideLine> lines;
+        bool truncated;
+        if (ext.Equals(".docx", StringComparison.OrdinalIgnoreCase))
+        {
+            lines = LoadDocx(path, out truncated);
+            if (lines.Count == 0) throw new GuideReadException("В этом документе нет текста.");
+        }
+        else if (ext.Equals(".pdf", StringComparison.OrdinalIgnoreCase))
+        {
+            lines = LoadPdf(path, cancel, out truncated);
+        }
+        else
+        {
+            var text = ReadText(path, out truncated);
+            if (ext.Equals(".htm", StringComparison.OrdinalIgnoreCase)
+                || ext.Equals(".html", StringComparison.OrdinalIgnoreCase))
+                text = HtmlToText(text);
+            lines = Parse(text);
+        }
+
         if (truncated)
             lines.Add(new GuideLine("Файл слишком большой — показано только начало.",
                 GuideBlock.Text, true, Array.Empty<GuideLink>()));
@@ -238,18 +323,30 @@ public static partial class GuideDocument
                 return title.Length > 0 ? title : url;
             });
             body = EmphasisRegex().Replace(body, "$2");
-
-            foreach (Match m in UrlRegex().Matches(body))
-            {
-                var url = m.Value.TrimEnd('.', ',', ';', ':', '!', '?');
-                if (IsWebUrl(url) && !links.Exists(l => l.Url == url))
-                    links.Add(new GuideLink(LinkTitle(url), url));
-            }
+            AddTextUrls(body, links);
 
             if (body.Trim().Length == 0 && links.Count == 0) continue;
             result.Add(new GuideLine(body, block, space, links));
         }
         return result;
+    }
+
+    /// <summary>Адреса, написанные прямо в тексте, тоже становятся ссылками под абзацем.</summary>
+    private static void AddTextUrls(string text, List<GuideLink> links)
+    {
+        foreach (Match m in UrlRegex().Matches(text))
+        {
+            var url = m.Value.TrimEnd('.', ',', ';', ':', '!', '?');
+            if (IsWebUrl(url) && !links.Exists(l => l.Url == url))
+                links.Add(new GuideLink(LinkTitle(url), url));
+        }
+    }
+
+    /// <summary>Абзац из готового текста документа (docx, pdf).</summary>
+    private static GuideLine MakeLine(string text, GuideBlock block, bool space, List<GuideLink> links)
+    {
+        AddTextUrls(text, links);
+        return new GuideLine(text, block, space, links);
     }
 
     /// <summary>Открывать в браузере разрешаем только обычные веб-адреса.</summary>

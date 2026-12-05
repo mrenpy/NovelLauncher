@@ -122,6 +122,7 @@ public partial class CompanionViewModel : ViewModelBase
         _closed = true;
         _poll.Stop();
         _searchTimer.Stop();
+        CancelGuideLoad();
         FlushNotes();
         CompanionStore.SaveState(GameId, _state);
         GuideImage?.Dispose();

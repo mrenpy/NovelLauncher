@@ -307,20 +307,26 @@
 
             <!-- ================= Прохождение ================= -->
             <DockPanel IsVisible="{Binding IsGuideTab}">
-                <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto,Auto" Margin="14,10,14,0">
+                <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto,Auto,Auto" Margin="14,10,14,0">
                     <ComboBox x:Name="GuideCombo" ItemsSource="{Binding Guides}"
                               SelectedItem="{Binding SelectedGuide, Mode=TwoWay}"
                               HorizontalAlignment="Stretch"
                               PlaceholderText="Прохождений пока нет" />
                     <Button x:Name="GuideAddButton" Grid.Column="1" Classes="sec tool"
                             Content="Файл…"
-                            ToolTip.Tip="Добавить прохождение с диска: текст, картинку, PDF, документ"
+                            ToolTip.Tip="Добавить прохождение с диска: текст, картинку, PDF или документ Word (docx)"
                             Command="{Binding AddGuideCommand}" />
                     <Button x:Name="GuidePasteButton" Grid.Column="2" Classes="sec tool"
                             Content="Вставить"
                             ToolTip.Tip="Сделать прохождение из текста или ссылки, скопированных в буфер обмена"
                             Command="{Binding PasteGuideCommand}" />
-                    <Button x:Name="GuideRemoveButton" Grid.Column="3" Classes="sec tool"
+                    <Button x:Name="GuideOpenButton" Grid.Column="3" Classes="sec tool"
+                            ToolTip.Tip="Открыть сам документ в своей программе — с картинками и оформлением. Здесь показан только его текст."
+                            IsVisible="{Binding IsGuideDocument}"
+                            Command="{Binding OpenGuideExternallyCommand}">
+                        <PathIcon Data="{x:Static h:IconPack.OpenInNew}" Width="13" Height="13" />
+                    </Button>
+                    <Button x:Name="GuideRemoveButton" Grid.Column="4" Classes="sec tool"
                             ToolTip.Tip="Убрать это прохождение"
                             IsEnabled="{Binding HasSelectedGuide}"
                             Command="{Binding RemoveGuideCommand}">
@@ -372,7 +378,7 @@
                 <Grid Margin="0,8,0,0">
                     <!-- Пусто -->
                     <TextBlock IsVisible="{Binding !HasGuides}"
-                               Text="Добавьте прохождение — файл с диска (текст, картинка, PDF) или текст из буфера обмена. Оно будет под рукой, пока вы играете."
+                               Text="Добавьте прохождение — файл с диска (текст, картинка, PDF, документ Word) или текст из буфера обмена. Оно будет под рукой, пока вы играете."
                                FontSize="13" LineHeight="20"
                                Foreground="{StaticResource TextTertiary}"
                                TextWrapping="Wrap" TextAlignment="Center"
@@ -440,6 +446,14 @@
                                Tapped="OnGuideImageTapped" />
                     </ScrollViewer>
 
+                    <!-- Документ читается дольше мгновения -->
+                    <TextBlock x:Name="GuideBusyText"
+                               IsVisible="{Binding GuideBusy}"
+                               Text="Читаю документ…"
+                               FontSize="13"
+                               Foreground="{StaticResource TextTertiary}"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+
                     <!-- Не показать здесь: сообщение и «Открыть» -->
                     <StackPanel IsVisible="{Binding HasGuideMessage}"
                                 VerticalAlignment="Center" Spacing="12" Margin="36,0">
@@ -447,8 +461,8 @@
                                    FontSize="13" LineHeight="20"
                                    Foreground="{StaticResource TextTertiary}"
                                    TextWrapping="Wrap" TextAlignment="Center" />
-                        <Button Classes="sec" HorizontalAlignment="Center"
-                                IsVisible="{Binding IsGuideOther}"
+                        <Button x:Name="GuideMessageOpenButton" Classes="sec" HorizontalAlignment="Center"
+                                IsVisible="{Binding CanOpenOriginal}"
                                 Content="Открыть"
                                 Command="{Binding OpenGuideExternallyCommand}" />
                     </StackPanel>

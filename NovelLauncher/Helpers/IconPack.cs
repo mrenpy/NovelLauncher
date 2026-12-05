@@ -93,6 +93,10 @@ public static class IconPack
     public static readonly Geometry ChevronUp =
         Geometry.Parse("M7.41,15.41L12,10.83L16.59,15.41L18,14L12,8L6,14L7.41,15.41Z");
 
+    /// <summary>Открыть в другой программе.</summary>
+    public static readonly Geometry OpenInNew =
+        Geometry.Parse("M14,3V5H17.59L7.76,14.83L9.17,16.24L19,6.41V10H21V3M19,19H5V5H12V3H5C3.89,3 3,3.9 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V12H19V19Z");
+
     public static readonly Geometry ChevronDown =
         Geometry.Parse("M7.41,8.58L12,13.17L16.59,8.58L18,10L12,16L6,10L7.41,8.58Z");
 
