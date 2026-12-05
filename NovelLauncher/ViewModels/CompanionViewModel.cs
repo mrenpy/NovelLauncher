@@ -37,6 +37,7 @@ public partial class CompanionViewModel : ViewModelBase
     public const string TabVars = "Vars";
 
     private readonly Func<int?> _pidOf;
+    private readonly bool _renPyEngine;
     private readonly CompanionState _state;
     private readonly DispatcherTimer _poll;
     private bool _pollBusy;
@@ -51,6 +52,9 @@ public partial class CompanionViewModel : ViewModelBase
 
     /// <summary>PID запущенной игры или null. Только из UI-потока.</summary>
     public int? GamePid => _closed ? null : _pidOf();
+
+    /// <summary>Игра на Ren'Py: так записано в её карточке либо в ней уже ответил наш агент.</summary>
+    public bool IsRenPyGame => _renPyEngine || Link is CompanionLink.Ready or CompanionLink.OldAgent;
 
     // ---- то, что умеет только окно (ставится из CompanionWindow)
 
@@ -70,11 +74,13 @@ public partial class CompanionViewModel : ViewModelBase
     public Action? NotesAppended { get; set; }
 
     /// <param name="pidOf">PID запущенной игры или null. Вызывается из UI-потока.</param>
-    public CompanionViewModel(int gameId, string gameTitle, Func<int?> pidOf)
+    /// <param name="renPyEngine">В карточке игры указан движок Ren'Py.</param>
+    public CompanionViewModel(int gameId, string gameTitle, Func<int?> pidOf, bool renPyEngine)
     {
         GameId = gameId;
         GameTitle = gameTitle;
         _pidOf = pidOf;
+        _renPyEngine = renPyEngine;
         _state = CompanionStore.LoadState(gameId);
         _tab = _state.Tab is TabGuide or TabChoices or TabVars ? _state.Tab : TabNotes;
         _followChoice = _state.FollowChoice;

@@ -604,6 +604,29 @@ def _console_class(c):
     return cls
 
 
+def _console_settle():
+    """Убирает нашу правку store._console из журнала отката Ren'Py.
+
+    Открываясь, консоль откатывает игру к началу текущей реплики. Объект консоли,
+    созданный на этой же реплике, откат стирал, и игра падала с ошибкой
+    "'NoneType' object has no attribute 'interact'". Ren'Py находит изменения,
+    сравнивая store со снимком, снятым в начале реплики, - обновляем снимок, и
+    наша правка перестаёт быть изменением: её не трогает откат и не видят
+    сохранения."""
+    try:
+        import renpy
+        sd = renpy.python.store_dicts.get('store._console')
+        if sd is None:
+            return
+        items = getattr(renpy.python, 'DictItems', None)
+        if items is not None:
+            sd.old = items(sd)
+        else:
+            sd.begin()
+    except Exception:
+        _log_exc('console settle')
+
+
 def _console_apply():
     c = _console_store()
     if c is None or not hasattr(c, 'DebugConsole'):
@@ -614,6 +637,7 @@ def _console_apply():
         # поэтому после загрузки старого сохранения пропадает - создаём снова.
         c.console = _console_class(c)()
         S.made_console = True
+        _console_settle()
     _ensure_keys(['console'])
     # Ren'Py до 7.4 открывает консоль по 'shift_O' - по набранной букве, и в русской
     # раскладке это не срабатывает. Добавляем клавишу, не зависящую от раскладки.
@@ -633,6 +657,7 @@ def _console_restore():
     import renpy
     if S.made_console and c is not None and not (renpy.config.console or renpy.config.developer):
         c.console = None
+        _console_settle()
     S.made_console = False
 
 

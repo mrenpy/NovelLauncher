@@ -1336,7 +1336,8 @@ public partial class MainViewModel : ViewModelBase
     public CompanionViewModel CreateCompanion(Game game)
     {
         var gameId = game.Id;
-        return new CompanionViewModel(gameId, game.Title, () => RunningPid(gameId));
+        return new CompanionViewModel(gameId, game.Title, () => RunningPid(gameId),
+            game.EngineType is EngineType.RenPy_SDK or EngineType.RenPy_Bundled);
     }
 
     /// <summary>PID запущенной игры (по Id игры) или null.</summary>

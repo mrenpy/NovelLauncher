@@ -31,6 +31,7 @@ public partial class CompanionWindow : Window
     private readonly DispatcherTimer _positionTimer;
     private readonly DispatcherTimer _guideScrollTimer;
     private readonly DispatcherTimer _aboveTimer;
+    private readonly GameWindowKeeper _keeper = new();
     private int _guideScrollSteps;
     private CompanionViewModel? _vm;
     private bool _opened;
@@ -58,12 +59,16 @@ public partial class CompanionWindow : Window
         _guideScrollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
         _guideScrollTimer.Tick += (_, _) => StepGuideScroll();
 
-        // Полноэкранная игра, получив фокус, встаёт «поверх всех окон» и закрывает
-        // собой закреплённое окно. Сразу после ухода фокуса и потом раз в секунду
-        // проверяем это и возвращаем окно наверх, фокус остаётся у игры.
+        // Закреплённое окно должно быть видно и над игрой во весь экран (как —
+        // см. GameWindowKeeper). Проверяем раз в секунду и сразу после ухода фокуса
+        // из нашего окна: игра получает его не мгновенно, поэтому дважды.
         _aboveTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _aboveTimer.Tick += (_, _) => KeepAboveGame();
-        Deactivated += (_, _) => DispatcherTimer.RunOnce(KeepAboveGame, TimeSpan.FromMilliseconds(200));
+        Deactivated += (_, _) =>
+        {
+            DispatcherTimer.RunOnce(KeepAboveGame, TimeSpan.FromMilliseconds(80));
+            DispatcherTimer.RunOnce(KeepAboveGame, TimeSpan.FromMilliseconds(300));
+        };
 
         RestoreBounds();
 
@@ -71,6 +76,7 @@ public partial class CompanionWindow : Window
         {
             _opened = true;
             _aboveTimer.Start();
+            KeepAboveGame();
             _vm?.Start();
             BeginGuideScroll();
             FocusCurrentTab();
@@ -87,6 +93,7 @@ public partial class CompanionWindow : Window
         if (ReferenceEquals(_vm, vm)) return;
         if (_vm is not null)
         {
+            _keeper.Release(); // окно прежней игры — как было
             ReportGuidePosition();
             _vm.PropertyChanged -= OnViewModelPropertyChanged;
             _vm.Close();
@@ -382,15 +389,28 @@ public partial class CompanionWindow : Window
 
     private void OnCloseClicked(object? sender, RoutedEventArgs e) => Close();
 
-    private void OnPinClicked(object? sender, RoutedEventArgs e) => Topmost = PinButton.IsChecked == true;
+    private void OnPinClicked(object? sender, RoutedEventArgs e)
+    {
+        Topmost = PinButton.IsChecked == true;
+        KeepAboveGame();
+    }
 
-    /// <summary>Закреплённое окно остаётся видно и над полноэкранной игрой.</summary>
+    /// <summary>
+    /// Закреплённое окно остаётся видно и над игрой во весь экран; когда оно
+    /// откреплено, свёрнуто или закрыто, окно игры возвращается к своему размеру.
+    /// </summary>
     private void KeepAboveGame()
     {
-        if (!_opened || !Topmost || !IsVisible || WindowState == WindowState.Minimized) return;
-        if (_vm?.GamePid is not { } pid) return;
-        if (TryGetPlatformHandle()?.Handle is { } handle)
-            GameWindow.KeepAbove(handle, pid);
+        if (_opened && Topmost && IsVisible && WindowState != WindowState.Minimized
+            && _vm is { GamePid: { } pid } vm
+            && TryGetPlatformHandle()?.Handle is { } handle)
+        {
+            _keeper.Keep(handle, pid, vm.IsRenPyGame);
+        }
+        else
+        {
+            _keeper.Release();
+        }
     }
 
     /// <summary>Драг окна за шапку (окно без системной рамки).</summary>
@@ -535,6 +555,7 @@ public partial class CompanionWindow : Window
 
         _opened = false;
         _aboveTimer.Stop();
+        _keeper.Release();
         _guideScrollTimer.Stop();
         _positionTimer.Stop();
         ReportGuidePosition();
