@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="logo.png" width="112" alt="NovelLauncher">
+  <img src="docs/readme/logo.png" width="128" alt="NovelLauncher">
 </p>
 
 <h1 align="center">NovelLauncher</h1>

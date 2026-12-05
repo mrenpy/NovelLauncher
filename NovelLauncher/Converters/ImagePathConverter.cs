@@ -77,7 +77,7 @@ public class ImagePathConverter : IValueConverter
         }
     }
 
-    /// <summary>Достаёт встроенный Assets\logo.ico (геймпад) и декодирует в Bitmap.</summary>
+    /// <summary>Достаёт встроенный Assets\logo.ico (иконка лаунчера) и декодирует в Bitmap.</summary>
     private static Bitmap? LoadLogoBitmap()
     {
         try
