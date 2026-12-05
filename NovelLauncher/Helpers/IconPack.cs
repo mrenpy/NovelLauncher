@@ -93,6 +93,10 @@ public static class IconPack
     public static readonly Geometry ChevronUp =
         Geometry.Parse("M7.41,15.41L12,10.83L16.59,15.41L18,14L12,8L6,14L7.41,15.41Z");
 
+    /// <summary>Круговая стрелка «вернуть как было».</summary>
+    public static readonly Geometry Restore =
+        Geometry.Parse("M13,3A9,9 0 0,0 4,12H1L4.89,15.89L4.96,16.03L9,12H6A7,7 0 0,1 13,5A7,7 0 0,1 20,12A7,7 0 0,1 13,19C11.07,19 9.32,18.21 8.06,16.94L6.64,18.36C8.27,20 10.5,21 13,21A9,9 0 0,0 22,12A9,9 0 0,0 13,3Z");
+
     /// <summary>Открыть в другой программе.</summary>
     public static readonly Geometry OpenInNew =
         Geometry.Parse("M14,3V5H17.59L7.76,14.83L9.17,16.24L19,6.41V10H21V3M19,19H5V5H12V3H5C3.89,3 3,3.9 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V12H19V19Z");

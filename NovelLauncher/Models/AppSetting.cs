@@ -20,4 +20,10 @@ public static class SettingKeys
 
     public const string RenderModeGpu = "Gpu";
     public const string RenderModeSoftware = "Software";
+
+    /// <summary>Клавиши меню оверлея в игре: «модификаторы:код» (см. HotKey). Нет записи — Shift+Tab.</summary>
+    public const string OverlayMenuKey = "OverlayMenuKey";
+
+    /// <summary>Клавиша скриншота в том же виде. Нет записи — F12.</summary>
+    public const string ScreenshotKey = "ScreenshotKey";
 }

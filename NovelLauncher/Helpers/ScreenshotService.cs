@@ -9,7 +9,8 @@ using System.Threading.Tasks;
 namespace NovelLauncher.Helpers;
 
 /// <summary>
-/// Steam-style скриншоты: глобальный low-level хук на F12 (WH_KEYBOARD_LL).
+/// Steam-style скриншоты: глобальный low-level хук на клавишу скриншота
+/// (WH_KEYBOARD_LL; по умолчанию F12, меняется в настройках — <see cref="HotKeys"/>).
 /// Работает только пока жива хотя бы одна игра, запущенная через лаунчер.
 /// Снимок — окно игры (или весь экран, если hwnd не найден) →
 /// screenshots/&lt;название игры&gt;/yyyy-MM-dd_HH-mm-ss-fff.png
@@ -23,7 +24,7 @@ public static class ScreenshotService
 {
     private const int WhKeyboardLl = 13;
     private const int WmKeydown = 0x0100;
-    private const int VkF12 = 0x7B;
+    private const int WmSyskeydown = 0x0104;   // клавиша вместе с Alt и F10
 
     private static IntPtr _hookId = IntPtr.Zero;
     private static NativeMethods.HookProc? _hookProc; // держим делегат живым
@@ -48,7 +49,7 @@ public static class ScreenshotService
         return string.IsNullOrWhiteSpace(clean) ? "game" : clean;
     }
 
-    /// <summary>Регистрирует процесс игры — пока он жив, F12 пишет скриншоты.</summary>
+    /// <summary>Регистрирует процесс игры — пока он жив, клавиша скриншота пишет снимки.</summary>
     public static void Track(int processId, int gameId, string gameTitle)
     {
         Tracked[processId] = (gameId, gameTitle);
@@ -92,15 +93,29 @@ public static class ScreenshotService
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode >= 0 && wParam == (IntPtr)WmKeydown
-            && Marshal.ReadInt32(lParam) == VkF12
+        if (nCode >= 0 && (wParam == (IntPtr)WmKeydown || wParam == (IntPtr)WmSyskeydown)
             && !Tracked.IsEmpty
+            && IsShotKey(Marshal.ReadInt32(lParam))
             && DateTime.Now - _lastShot > TimeSpan.FromMilliseconds(500))
         {
             _lastShot = DateTime.Now;
             _ = Task.Run(CaptureAsync);
         }
         return NativeMethods.CallNextHookEx(_hookId, nCode, wParam, lParam);
+    }
+
+    /// <summary>
+    /// Нажата ли именно клавиша скриншота: код совпал, а Ctrl / Alt / Shift зажаты
+    /// ровно те, что в сочетании (F12 не срабатывает на Ctrl+F12 и наоборот).
+    /// </summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static bool IsShotKey(int vk)
+    {
+        var key = HotKeys.Screenshot;
+        return vk == key.Vk
+               && Down(0x11) == key.Ctrl && Down(0x12) == key.Alt && Down(0x10) == key.Shift;
+
+        static bool Down(int modifier) => (NativeMethods.GetAsyncKeyState(modifier) & 0x8000) != 0;
     }
 
     /// <summary>
@@ -293,6 +308,9 @@ public static class ScreenshotService
 
         [DllImport("user32.dll")]
         public static extern int GetSystemMetrics(int nIndex);
+
+        [DllImport("user32.dll")]
+        public static extern short GetAsyncKeyState(int vKey);
 
         [DllImport("winmm.dll", SetLastError = true)]
         public static extern bool PlaySound(IntPtr pszSound, IntPtr hmod, uint fdwSound);

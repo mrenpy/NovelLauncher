@@ -127,7 +127,7 @@
             <Setter Property="Margin" Value="0,10,0,0" />
         </Style>
         <Style Selector="Border.para.choice">
-            <Setter Property="Background" Value="#3D5E9E2F" />
+            <Setter Property="Background" Value="#3D7B55D9" />
             <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
         </Style>
         <Style Selector="Border.para.match">

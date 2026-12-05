@@ -39,7 +39,7 @@
                 </DockPanel>
             </Border>
 
-            <StackPanel Margin="24" Spacing="18">
+            <StackPanel Margin="24" Spacing="22">
                 <StackPanel Spacing="6">
                     <TextBlock Classes="label" Text="{Binding Label}" />
                     <TextBox x:Name="InputBox"

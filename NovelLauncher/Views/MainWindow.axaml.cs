@@ -585,6 +585,7 @@ public partial class MainWindow : Window
         vm.ShowScreenshotToast = ShowScreenshotToast;
         vm.ShowCompanion = ShowCompanion;
         vm.CloseCompanion = CloseCompanion;
+        vm.WindowHandle = () => TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
         if (_opened) PushBackgroundViewport();
     }
 

@@ -35,7 +35,7 @@
                 <TextBlock Text="Скриншот сохранён"
                            FontSize="13" FontWeight="SemiBold"
                            Foreground="White" />
-                <TextBlock FontSize="11" Foreground="#99FFFFFF"><Run Text="F12" FontWeight="SemiBold" Foreground="#E6FFFFFF" /><Run Text=" — сделать ещё один" /></TextBlock>
+                <TextBlock FontSize="11" Foreground="#99FFFFFF"><Run x:Name="KeyRun" Text="F12" FontWeight="SemiBold" Foreground="#E6FFFFFF" /><Run Text=" — сделать ещё один" /></TextBlock>
             </StackPanel>
         </StackPanel>
     </Border>

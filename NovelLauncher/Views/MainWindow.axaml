@@ -89,15 +89,15 @@
         <Style Selector="ListBox.gameList ListBoxItem:selected:pressed /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="#30FFFFFF" />
         </Style>
-        <!-- Зелёная полоса-«пилюля» у выделенной строки (места в раскладке не занимает) -->
+        <!-- Акцентная полоса-«пилюля» у выделенной строки (места в раскладке не занимает) -->
         <Style Selector="ListBox.gameList ListBoxItem:selected Border.selbar">
-            <Setter Property="Background" Value="#5E9E2F" />
+            <Setter Property="Background" Value="{StaticResource AccentBrush}" />
         </Style>
         <!-- Неустановленные игры: тусклее, но выбранная не выглядит отключённой -->
-        <Style Selector="ListBox.gameList ListBoxItem:pointerover StackPanel.gameRow.uninstalled">
+        <Style Selector="ListBox.gameList ListBoxItem:pointerover Grid.gameRow.uninstalled">
             <Setter Property="Opacity" Value="0.75" />
         </Style>
-        <Style Selector="ListBox.gameList ListBoxItem:selected StackPanel.gameRow.uninstalled">
+        <Style Selector="ListBox.gameList ListBoxItem:selected Grid.gameRow.uninstalled">
             <Setter Property="Opacity" Value="0.85" />
         </Style>
 
@@ -166,23 +166,23 @@
             <Setter Property="Foreground" Value="#F2FFFFFF" />
         </Style>
         <Style Selector="Button.link:pointerover TextBlock">
-            <Setter Property="Foreground" Value="#9BD46A" />
+            <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
             <Setter Property="TextDecorations" Value="Underline" />
         </Style>
 
-        <!-- Чипы жанров (контур) и меток (пилюля): наведение предвещает зелёный чип фильтра -->
+        <!-- Чипы жанров (контур) и меток (пилюля): наведение предвещает акцентный чип фильтра -->
         <Style Selector="Button.chip Border">
             <Setter Property="BorderBrush" Value="#66FFFFFF" />
         </Style>
         <Style Selector="Button.chip:pointerover Border">
-            <Setter Property="BorderBrush" Value="#5E9E2F" />
-            <Setter Property="Background" Value="#335E9E2F" />
+            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+            <Setter Property="Background" Value="{StaticResource AccentSoftBrush}" />
         </Style>
         <Style Selector="Button.tagchip Border">
             <Setter Property="Background" Value="#40FFFFFF" />
         </Style>
         <Style Selector="Button.tagchip:pointerover Border">
-            <Setter Property="Background" Value="#335E9E2F" />
+            <Setter Property="Background" Value="{StaticResource AccentSoftBrush}" />
         </Style>
 
         <!-- Точки оценки: круглая подложка при наведении -->
@@ -323,7 +323,7 @@
                                     <TextBlock Text="Сервис" />
                                 </StackPanel>
                             </MenuItem.Header>
-                            <MenuItem Header="Настройки..."
+                            <MenuItem Header="Настройки…"
                                       Command="{Binding OpenSettingsCommand}" />
                         </MenuItem>
                     </Menu>
@@ -341,7 +341,7 @@
                                 <Border Width="3" Height="8" VerticalAlignment="Bottom"
                                         CornerRadius="1" Background="#B3FFFFFF" />
                                 <Border Width="3" Height="12" VerticalAlignment="Bottom"
-                                        CornerRadius="1" Background="#5E9E2F" />
+                                        CornerRadius="1" Background="{StaticResource AccentBrush}" />
                             </StackPanel>
                             <TextBlock Text="Статистика" VerticalAlignment="Center" />
                         </StackPanel>
@@ -452,7 +452,7 @@
 
                 <!-- Индикаторы активных фильтров (тег / автор / движок / статус разработки) -->
                 <WrapPanel DockPanel.Dock="Top">
-                    <Border Background="#335E9E2F"
+                    <Border Background="{StaticResource AccentSoftBrush}"
                             CornerRadius="12"
                             Padding="10,4"
                             HorizontalAlignment="Left"
@@ -471,7 +471,7 @@
                             </Button>
                         </StackPanel>
                     </Border>
-                    <Border Background="#335E9E2F"
+                    <Border Background="{StaticResource AccentSoftBrush}"
                             CornerRadius="12"
                             Padding="10,4"
                             HorizontalAlignment="Left"
@@ -490,7 +490,7 @@
                             </Button>
                         </StackPanel>
                     </Border>
-                    <Border Background="#335E9E2F"
+                    <Border Background="{StaticResource AccentSoftBrush}"
                             CornerRadius="12"
                             Padding="10,4"
                             HorizontalAlignment="Left"
@@ -509,7 +509,7 @@
                             </Button>
                         </StackPanel>
                     </Border>
-                    <Border Background="#335E9E2F"
+                    <Border Background="{StaticResource AccentSoftBrush}"
                             CornerRadius="12"
                             Padding="10,4"
                             HorizontalAlignment="Left"
@@ -528,7 +528,7 @@
                             </Button>
                         </StackPanel>
                     </Border>
-                    <Border Background="#335E9E2F"
+                    <Border Background="{StaticResource AccentSoftBrush}"
                             CornerRadius="12"
                             Padding="10,4"
                             HorizontalAlignment="Left"
@@ -556,12 +556,14 @@
                          SelectionMode="Single">
                     <ListBox.ItemTemplate>
                         <DataTemplate x:DataType="models:Game">
-                            <StackPanel Orientation="Horizontal" Spacing="10"
-                                        HorizontalAlignment="Stretch"
-                                        Background="Transparent"
-                                        Classes="gameRow"
-                                        Classes.uninstalled="{Binding !IsInstalled}">
-                                <!-- Зелёная полоса слева у выделенного элемента: ширина 3 и поле −4 → 0 DIP в раскладке,
+                            <!-- Grid, а не горизонтальный StackPanel: названию достаётся остаток ширины,
+                                 и длинное обрезается многоточием, а не краем строки -->
+                            <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="10"
+                                  HorizontalAlignment="Stretch"
+                                  Background="Transparent"
+                                  Classes="gameRow"
+                                  Classes.uninstalled="{Binding !IsInstalled}">
+                                <!-- Акцентная полоса слева у выделенного элемента: ширина 3 и поле −4 → 0 DIP в раскладке,
                                      рисуется 3×24 по левому краю строки — выбор ничего не сдвигает.
                                      Цвет — из стиля ListBoxItem:selected Border.selbar (без локального фона). -->
                                 <Border Classes="selbar"
@@ -570,7 +572,7 @@
                                         Margin="0,4,-4,4"
                                         HorizontalAlignment="Left"
                                         VerticalAlignment="Stretch" />
-                                <StackPanel.ContextMenu>
+                                <Grid.ContextMenu>
                                     <ContextMenu>
                                         <MenuItem Header="Запустить"
                                                   Command="{Binding $parent[ListBox].((vm:MainViewModel)DataContext).PlayCommand}"
@@ -592,22 +594,28 @@
                                                       Click="OnSetStatusClick" />
                                         </MenuItem>
                                         <Separator />
-                                        <MenuItem Header="Удалить"
+                                        <!-- Два разных «удалить»: файлы с диска (запись остаётся) и запись из библиотеки (файлы остаются) -->
+                                        <MenuItem Header="Удалить игру с диска…"
+                                                  Command="{Binding $parent[ListBox].((vm:MainViewModel)DataContext).DeleteGameFilesCommand}"
+                                                  CommandParameter="{Binding}" />
+                                        <MenuItem Header="Убрать из библиотеки…"
                                                   Command="{Binding $parent[ListBox].((vm:MainViewModel)DataContext).DeleteGameCommand}"
                                                   CommandParameter="{Binding}" />
                                     </ContextMenu>
-                                </StackPanel.ContextMenu>
-                                <Border Width="32" Height="32"
+                                </Grid.ContextMenu>
+                                <Border Grid.Column="1"
+                                        Width="32" Height="32"
                                         CornerRadius="4"
                                         Background="#1FFFFFFF"
                                         ClipToBounds="True">
                                     <Image Source="{Binding CoverPath, Converter={StaticResource ImagePath}, ConverterParameter=Logo:32x32}"
                                            Stretch="UniformToFill" />
                                 </Border>
-                                <TextBlock Text="{Binding Title}"
+                                <TextBlock Grid.Column="2"
+                                           Text="{Binding Title}"
                                            VerticalAlignment="Center"
                                            TextTrimming="CharacterEllipsis" />
-                            </StackPanel>
+                            </Grid>
                         </DataTemplate>
                     </ListBox.ItemTemplate>
                 </ListBox>
@@ -990,9 +998,10 @@
                                 <!-- Значения Разработчик/Движок/Статус разработки — ссылки-фильтры (Button.link) -->
                                 <Grid ColumnDefinitions="20,Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto"
                                       RowSpacing="5">
+                                    <!-- Список авторов бывает в две строки: значок остаётся у подписи, а не посередине -->
                                     <PathIcon Data="{x:Static h:IconPack.Account}"
                                               Width="12" Height="12" Foreground="#B3FFFFFF"
-                                              VerticalAlignment="Center" />
+                                              VerticalAlignment="Top" Margin="0,3,0,0" />
                                     <TextBlock Grid.Column="1" Text="Разработчик"
                                                FontSize="13" Foreground="#B3FFFFFF"
                                                Margin="0,0,16,0" />

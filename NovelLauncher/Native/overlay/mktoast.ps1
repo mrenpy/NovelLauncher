@@ -18,7 +18,7 @@ $g.FillPath((New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromA
 $g.DrawPath((New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(40,255,255,255), 2)), $path)
 
 # Акцентная полоска слева
-$g.FillRectangle((New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255,94,158,47))), 14*$S, 20*$S, 5*$S, 64*$S)
+$g.FillRectangle((New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255,123,85,217))), 14*$S, 20*$S, 5*$S, 64*$S)
 
 # Текст (кириллица — кодами, чтобы не зависеть от кодировки файла)
 $f1 = New-Object System.Drawing.Font -ArgumentList "Segoe UI",(13*$S),([System.Drawing.FontStyle]::Bold),([System.Drawing.GraphicsUnit]::Pixel)

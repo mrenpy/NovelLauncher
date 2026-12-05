@@ -16,12 +16,12 @@
         <conv:EngineTextConverter x:Key="EngineText" />
 
         <!-- ===== Токены дизайна (общие для всех окон) ===== -->
-        <!-- Зелёный акцент -->
-        <SolidColorBrush x:Key="AccentBrush" Color="#FF5E9E2F" />
-        <SolidColorBrush x:Key="AccentHoverBrush" Color="#FF67AD34" />
-        <SolidColorBrush x:Key="AccentPressedBrush" Color="#FF4A7A24" />
-        <SolidColorBrush x:Key="AccentSoftBrush" Color="#335E9E2F" />
-        <SolidColorBrush x:Key="AccentTextBrush" Color="#FF9BD46A" />
+        <!-- Акцент: фиолетовый из логотипа -->
+        <SolidColorBrush x:Key="AccentBrush" Color="#FF7B55D9" />
+        <SolidColorBrush x:Key="AccentHoverBrush" Color="#FF8B68E3" />
+        <SolidColorBrush x:Key="AccentPressedBrush" Color="#FF643FBF" />
+        <SolidColorBrush x:Key="AccentSoftBrush" Color="#337B55D9" />
+        <SolidColorBrush x:Key="AccentTextBrush" Color="#FFB7A1F5" />
         <!-- Опасное действие / предупреждение -->
         <SolidColorBrush x:Key="DangerBrush" Color="#FFA33B3B" />
         <SolidColorBrush x:Key="DangerHoverBrush" Color="#FFC44949" />
@@ -62,17 +62,17 @@
         <CornerRadius x:Key="RadiusXL">10</CornerRadius>
         <CornerRadius x:Key="RadiusPill">12</CornerRadius>
 
-        <!-- ===== Fluent: акцент закреплён на зелёном (не системный оранжевый) ===== -->
-        <Color x:Key="SystemAccentColor">#FF5E9E2F</Color>
-        <Color x:Key="SystemAccentColorLight1">#FF67AD34</Color>
-        <Color x:Key="SystemAccentColorLight2">#FF86C255</Color>
-        <Color x:Key="SystemAccentColorLight3">#FFA6D57E</Color>
-        <Color x:Key="SystemAccentColorDark1">#FF4A7A24</Color>
-        <Color x:Key="SystemAccentColorDark2">#FF3A611C</Color>
-        <Color x:Key="SystemAccentColorDark3">#FF2B4815</Color>
+        <!-- ===== Fluent: акцент закреплён на фиолетовом (не системный оранжевый) ===== -->
+        <Color x:Key="SystemAccentColor">#FF7B55D9</Color>
+        <Color x:Key="SystemAccentColorLight1">#FF8B68E3</Color>
+        <Color x:Key="SystemAccentColorLight2">#FFA48AEC</Color>
+        <Color x:Key="SystemAccentColorLight3">#FFC3B2F4</Color>
+        <Color x:Key="SystemAccentColorDark1">#FF643FBF</Color>
+        <Color x:Key="SystemAccentColorDark2">#FF4E3196</Color>
+        <Color x:Key="SystemAccentColorDark3">#FF3A2470</Color>
         <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundChecked" Color="White" />
         <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" Color="White" />
-        <SolidColorBrush x:Key="TextControlSelectionHighlightColor" Color="#8C5E9E2F" />
+        <SolidColorBrush x:Key="TextControlSelectionHighlightColor" Color="#8C7B55D9" />
 
         <!-- Fluent: обычные (вторичные) кнопки полупрозрачные -->
         <SolidColorBrush x:Key="ButtonBackground" Color="#1AFFFFFF" />
@@ -92,13 +92,13 @@
         <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="#FF101318" />
         <SolidColorBrush x:Key="TextControlBorderBrush" Color="#33FFFFFF" />
         <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#66FFFFFF" />
-        <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#FF5E9E2F" />
+        <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#FF7B55D9" />
         <SolidColorBrush x:Key="ComboBoxBackground" Color="#FF101318" />
         <SolidColorBrush x:Key="ComboBoxBackgroundPointerOver" Color="#FF161A21" />
         <SolidColorBrush x:Key="ComboBoxBorderBrush" Color="#33FFFFFF" />
         <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="#66FFFFFF" />
         <SolidColorBrush x:Key="ComboBoxBackgroundUnfocused" Color="#FF101318" />
-        <SolidColorBrush x:Key="ComboBoxBackgroundBorderBrushFocused" Color="#FF5E9E2F" />
+        <SolidColorBrush x:Key="ComboBoxBackgroundBorderBrushFocused" Color="#FF7B55D9" />
         <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeUnchecked" Color="#66FFFFFF" />
         <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeUncheckedPointerOver" Color="#B3FFFFFF" />
 
@@ -125,15 +125,15 @@
         <SolidColorBrush x:Key="NotificationCardBackgroundBrush" Color="#FF161A21" />
         <SolidColorBrush x:Key="NotificationCardForegroundBrush" Color="#E6FFFFFF" />
         <SolidColorBrush x:Key="NotificationCardErrorBackgroundBrush" Color="#FFA33B3B" />
-        <SolidColorBrush x:Key="NotificationCardInformationBackgroundBrush" Color="#FF5E9E2F" />
-        <SolidColorBrush x:Key="NotificationCardSuccessBackgroundBrush" Color="#FF5E9E2F" />
+        <SolidColorBrush x:Key="NotificationCardInformationBackgroundBrush" Color="#FF7B55D9" />
+        <SolidColorBrush x:Key="NotificationCardSuccessBackgroundBrush" Color="#FF7B55D9" />
         <SolidColorBrush x:Key="NotificationCardWarningBackgroundBrush" Color="#FFE0A33A" />
     </Application.Resources>
 
     <Application.Styles>
         <FluentTheme>
             <FluentTheme.Palettes>
-                <ColorPaletteResources x:Key="Dark" Accent="#FF5E9E2F" />
+                <ColorPaletteResources x:Key="Dark" Accent="#FF7B55D9" />
             </FluentTheme.Palettes>
         </FluentTheme>
 
@@ -168,7 +168,7 @@
             <Setter Property="Foreground" Value="White" />
         </Style>
         <!-- «ИГРАТЬ» недоступна: два разных вида вместо одного блёклого.
-             Игра не установлена — нейтральная плашка; уже запущена — зелёный контур. -->
+             Игра не установлена — нейтральная плашка; уже запущена — акцентный контур. -->
         <Style Selector="Button.play:disabled /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="{StaticResource BgWell}" />
             <Setter Property="BorderBrush" Value="{StaticResource StrokeControl}" />
@@ -263,7 +263,7 @@
             <Setter Property="Background" Value="{StaticResource FillHover}" />
         </Style>
 
-        <!-- «Отмена» в диалогах: та же высота и кегль, что у зелёной кнопки (после всех Button.ghost:*) -->
+        <!-- «Отмена» в диалогах: та же высота и кегль, что у акцентной кнопки (после всех Button.ghost:*) -->
         <Style Selector="Button.ghost.dlg">
             <Setter Property="MinHeight" Value="34" />
             <Setter Property="MinWidth" Value="90" />
@@ -413,7 +413,7 @@
             <Setter Property="Foreground" Value="{StaticResource TextTertiary}" />
         </Style>
 
-        <!-- RadioButton как текстовая ссылка (фильтр по статусу); активный — зелёная черта снизу -->
+        <!-- RadioButton как текстовая ссылка (фильтр по статусу); активный — акцентная черта снизу -->
         <Style Selector="RadioButton.filter">
             <Setter Property="Foreground" Value="{StaticResource TextTertiary}" />
             <Setter Property="FontSize" Value="11.5" />
@@ -540,7 +540,7 @@
         </Style>
 
         <!-- Строка списка игр: затухание для неустановленных -->
-        <Style Selector="StackPanel.gameRow.uninstalled">
+        <Style Selector="Grid.gameRow.uninstalled">
             <Setter Property="Opacity" Value="0.55" />
         </Style>
 

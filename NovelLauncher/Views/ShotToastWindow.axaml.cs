@@ -22,6 +22,7 @@ public partial class ShotToastWindow : Window
     public ShotToastWindow(string? imagePath)
     {
         InitializeComponent();
+        KeyRun.Text = Helpers.HotKeys.Screenshot.ToString();
 
         // Превью 88×50: декодируем скриншот под этот размер, а не целиком,
         // и освобождаем вместе с окном.

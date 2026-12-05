@@ -71,7 +71,7 @@
             <Setter Property="Background" Value="#1FFFFFFF" />
         </Style>
         <Style Selector="RadioButton.nav:checked PathIcon">
-            <Setter Property="Foreground" Value="#9BD46A" />
+            <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
         </Style>
 
         <!-- Кликабельные превью (Медиа): без серой плашки Fluent, рамка-подсказка -->
@@ -96,10 +96,10 @@
             <Setter Property="BorderThickness" Value="1" />
         </Style>
         <Style Selector="Button.pick:pointerover Border.thumb">
-            <Setter Property="BorderBrush" Value="#995E9E2F" />
+            <Setter Property="BorderBrush" Value="#997B55D9" />
         </Style>
         <Style Selector="Button.pick:pressed Border.thumb">
-            <Setter Property="BorderBrush" Value="#5E9E2F" />
+            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
         </Style>
 
         <!-- Иконочные кнопки (папка / ссылка / очистить / удалить вариант) -->

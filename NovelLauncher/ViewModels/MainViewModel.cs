@@ -170,6 +170,7 @@ public partial class MainViewModel : ViewModelBase
     public string? PlayDisabledReason =>
         SelectedGame is not { } g ? null
         : _runningGameIds.Contains(g.Id) ? "Игра уже запущена"
+        : _deletingGameIds.Contains(g.Id) ? "Файлы игры удаляются"
         : !g.IsInstalled ? "Файлы игры не найдены — укажите путь в редакторе (⚙)"
         : null;
 
@@ -200,6 +201,9 @@ public partial class MainViewModel : ViewModelBase
     /// <summary>Закрыть окно-компаньон, если оно открыто для этой игры (Id).</summary>
     public Action<int>? CloseCompanion { get; set; }
 
+    /// <summary>Системный дескриптор главного окна — владелец окон Windows (вопрос о корзине).</summary>
+    public Func<IntPtr>? WindowHandle { get; set; }
+
     public MainViewModel()
     {
         SelectedGames.CollectionChanged += (_, _) => OnSelectionChanged();
@@ -209,6 +213,12 @@ public partial class MainViewModel : ViewModelBase
 
         // В игре выбрали «Заметки и подсказки» в меню оверлея.
         OverlayService.CompanionRequested += OnCompanionRequested;
+
+        // Клавиши меню оверлея и скриншота из настроек; подпись на уведомлении
+        // о скриншоте в игре рисуется под клавишу — в фоне, запуск не ждёт.
+        HotKeys.Load();
+        HotKeys.Changed += () => Task.Run(OverlayToast.Sync);
+        Task.Run(OverlayToast.Sync);
 
         LoadData();
         SelectedSort = SortOptions[0];
@@ -790,7 +800,8 @@ public partial class MainViewModel : ViewModelBase
     private bool CanPlay(Game? game)
     {
         var g = game ?? SelectedGame;
-        return g is not null && g.IsInstalled && !_runningGameIds.Contains(g.Id);
+        return g is not null && g.IsInstalled
+               && !_runningGameIds.Contains(g.Id) && !_deletingGameIds.Contains(g.Id);
     }
 
     private void UpdateRunningState()
@@ -799,6 +810,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(PlayButtonText));
         OnPropertyChanged(nameof(PlayDisabledReason));
         PlayCommand.NotifyCanExecuteChanged();
+        DeleteGameFilesCommand.NotifyCanExecuteChanged();
     }
 
     [RelayCommand]
@@ -1366,7 +1378,121 @@ public partial class MainViewModel : ViewModelBase
         });
     }
 
-    /// <summary>Удаляет игру из библиотеки (файлы игры на диске не трогает).</summary>
+    /// <summary>Игры, чьи файлы удаляются прямо сейчас: их нельзя ни запустить, ни удалить повторно.</summary>
+    private readonly HashSet<int> _deletingGameIds = new();
+
+    private bool CanDeleteGameFiles(Game? game) =>
+        game is not null && game.IsInstalled
+        && !_runningGameIds.Contains(game.Id) && !_deletingGameIds.Contains(game.Id);
+
+    /// <summary>
+    /// Удаляет файлы игры с диска — папку игры. Запись в библиотеке и всё, что к ней
+    /// относится (время, оценка, заметки, прохождения, скриншоты), остаётся: база
+    /// не меняется, игра просто становится «не установлена».
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(CanDeleteGameFiles), AllowConcurrentExecutions = true)]
+    private async Task DeleteGameFiles(Game? game)
+    {
+        if (game is null || ShowConfirmAsync is null || !CanDeleteGameFiles(game)) return;
+
+        var folders = GameFiles.Folders(game);
+        if (folders.Count == 0)
+        {
+            RefreshInstalled(game);
+            ShowInfo?.Invoke("Файлы игры не найдены — удалять нечего.");
+            return;
+        }
+        foreach (var folder in folders)
+        {
+            if (GameFiles.WhyNotDeletable(folder, game, _allGames) is not { } reason) continue;
+            await ShowConfirmAsync(ConfirmDialogViewModel.Notice(
+                "Папку нельзя удалить целиком",
+                reason + " Лаунчер такую папку не трогает — удалите файлы игры вручную.",
+                folder));
+            return;
+        }
+
+        var paths = string.Join("\n", folders);
+        var dialog = new ConfirmDialogViewModel(
+            "Удалить игру с диска?",
+            $"Файлы «{game.Title}» будут удалены с диска. Запись в библиотеке останется: время в игре, "
+            + "оценка, заметки, прохождения и скриншоты никуда не денутся.",
+            "Удалить")
+        {
+            Detail = paths + "\nсчитаю размер…",
+            Note = "Сохранения, которые игра держит в своей папке, удалятся вместе с ней.",
+            OptionText = "Удалить сразу, без корзины",
+        };
+        // Размер считается, пока окно уже открыто; на огромной папке — не дольше нескольких секунд.
+        _ = Task.Run(() => GameFiles.Size(folders, TimeSpan.FromSeconds(4))).ContinueWith(
+            t => dialog.Detail = paths + "\n" + GameFiles.Describe(t.Result),
+            CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion,
+            TaskScheduler.FromCurrentSynchronizationContext());
+        if (!await ShowConfirmAsync(dialog)) return;
+
+        // Пока окно было открыто, игру могли запустить (из трея её не видно, но из меню — да).
+        if (_runningGameIds.Contains(game.Id))
+        {
+            ShowError?.Invoke("Игра запущена — закройте её и повторите.");
+            return;
+        }
+
+        var permanently = dialog.OptionChecked;
+        var owner = WindowHandle?.Invoke() ?? IntPtr.Zero;
+        var failed = new List<string>();
+        var cancelled = false;
+        _deletingGameIds.Add(game.Id);
+        UpdateRunningState();
+        try
+        {
+            foreach (var folder in folders)
+            {
+                var result = await GameFiles.DeleteAsync(folder, permanently, owner);
+                if (result == GameFiles.DeleteResult.Failed) failed.Add(folder);
+                else if (result == GameFiles.DeleteResult.Cancelled) cancelled = true;
+            }
+        }
+        finally
+        {
+            _deletingGameIds.Remove(game.Id);
+            RefreshInstalled(game);
+        }
+
+        if (failed.Count > 0)
+            await ShowConfirmAsync(ConfirmDialogViewModel.Notice(
+                "Не удалось удалить папку",
+                "Возможно, какие-то файлы заняты другой программой — закройте её и повторите. "
+                + "Часть файлов могла уже удалиться.",
+                string.Join("\n", failed)));
+        else if (cancelled)
+            ShowInfo?.Invoke("Удаление отменено.");
+        else
+            ShowInfo?.Invoke(permanently
+                ? $"Файлы «{game.Title}» удалены."
+                : $"Файлы «{game.Title}» перемещены в корзину.");
+        AppLog.Info($"Игра «{game.Title}»: удаление файлов ({(permanently ? "сразу" : "в корзину")}), папок {folders.Count}, "
+                    + $"не удалось {failed.Count}{(cancelled ? ", отменено пользователем" : string.Empty)}.");
+    }
+
+    /// <summary>
+    /// Файлы игры появились или пропали: перепроверить «установлена» и обновить всё,
+    /// что от этого зависит, — строку в списке, кнопку «ИГРАТЬ», меню вариантов, детали.
+    /// </summary>
+    private void RefreshInstalled(Game game)
+    {
+        game.RefreshInstalled();
+        ApplyFilter(rebuildRow: game);
+        if (SelectedGame?.Id == game.Id)
+        {
+            SyncLaunchOptions();
+            OnPropertyChanged(nameof(SelectedGameInstalledText));
+        }
+        UpdateRunningState();
+    }
+
+    /// <summary>
+    /// Убирает игру из библиотеки (файлы игры на диске не трогает).
+    /// </summary>
     [RelayCommand]
     private async Task DeleteGame(Game? game)
     {
@@ -1377,9 +1503,9 @@ public partial class MainViewModel : ViewModelBase
             ? "\nЗаметки и прохождения этой игры тоже будут удалены."
             : string.Empty;
         var confirmed = await ShowConfirmAsync(new ConfirmDialogViewModel(
-            "Удалить игру?",
-            $"Удалить «{game.Title}» из библиотеки?\nФайлы игры на диске не затрагиваются.{notes}",
-            "Удалить"));
+            "Убрать из библиотеки?",
+            $"Убрать «{game.Title}» из библиотеки вместе со временем в игре и оценкой?\nФайлы игры на диске не затрагиваются.{notes}",
+            "Убрать"));
         if (!confirmed) return;
 
         using var db = new LauncherDbContext();

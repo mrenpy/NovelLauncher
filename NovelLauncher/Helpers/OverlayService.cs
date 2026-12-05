@@ -18,9 +18,10 @@ namespace NovelLauncher.Helpers;
 /// и рисует тост «Скриншот сохранён» прямо в кадре игры — виден и в
 /// эксклюзивном fullscreen, где topmost-окно физически не отрисуется.
 ///
-/// В играх на Ren'Py DLL ещё и перехватывает Shift+Tab: по нему открывается
-/// меню оверлея (пропуск, откат, галерея, консоль). Меню рисует сама игра —
-/// DLL загружает в неё агент nl_agent.py из папки overlay.
+/// В играх на Ren'Py DLL ещё и перехватывает клавиши меню (по умолчанию Shift+Tab,
+/// меняются в настройках — команда KEYS): по ним открывается меню оверлея (пропуск,
+/// откат, галерея, консоль). Меню рисует сама игра — DLL загружает в неё агент
+/// nl_agent.py из папки overlay.
 ///
 /// Окно-компаньон лаунчера спрашивает агента о текущем выборе и переменных
 /// игры командой AGENT (см. <see cref="Agent"/>), а пункт меню «Заметки и
@@ -59,6 +60,19 @@ public static class OverlayService
 
     /// <summary>Папка с нативниками оверлея — overlay\ рядом с exe.</summary>
     private static string Dir => Path.Combine(PathHelper.BaseDirectory, "overlay");
+
+    static OverlayService()
+    {
+        // Клавиши меню поменяли в настройках — сообщаем играм, которые уже идут.
+        HotKeys.Changed += () =>
+        {
+            foreach (var pid in _active.Keys)
+            {
+                var target = pid;
+                _ = Task.Run(() => SendKeys(target, 2));
+            }
+        };
+    }
 
     /// <summary>Активен ли оверлей в процессе (инъекция прошла успешно).</summary>
     public static bool IsActive(int pid) => _active.ContainsKey(pid);
@@ -131,6 +145,8 @@ public static class OverlayService
                 {
                     _active[pid] = 1;
                     Listen(pid);
+                    // Пока лаунчер был закрыт, клавиши меню могли поменять.
+                    _ = Task.Run(() => SendKeys(pid, 2));
                     return true;
                 }
             }
@@ -171,8 +187,35 @@ public static class OverlayService
             if (!p.WaitForExit(16000) || p.ExitCode != 0) return;
 
             _active[pid] = 1;
+            // Свежий оверлей и так слушает Shift+Tab — сообщаем только свои клавиши.
+            if (HotKeys.Menu != HotKey.DefaultMenu) SendKeys(pid, 8);
         }
         catch { /* инъекция — best-effort */ }
+    }
+
+    /// <summary>
+    /// KEYS: сообщает DLL клавиши меню — «KEYS код модификаторы» (1 Ctrl, 2 Alt, 4 Shift).
+    /// Сразу после инъекции pipe может быть ещё не создан, поэтому несколько попыток.
+    /// Оверлей прежней версии команды не знает и остаётся на Shift+Tab.
+    /// </summary>
+    private static void SendKeys(int pid, int attempts)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        for (var i = 0; i < attempts && _active.ContainsKey(pid); i++)
+        {
+            var key = HotKeys.Menu;
+            try
+            {
+                var reply = Exchange(pid, $"KEYS {key.Vk} {key.Mods}", 700, 3000, 64);
+                if (reply != "OK" && key != HotKey.DefaultMenu)
+                    AppLog.Info($"Оверлей игры (PID {pid}) не принял клавиши меню {key}: {reply ?? "нет ответа"}.");
+                return;
+            }
+            catch
+            {
+                Thread.Sleep(300);   // pipe ещё не создан или занят другим обменом
+            }
+        }
     }
 
     /// <summary>

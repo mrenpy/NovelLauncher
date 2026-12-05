@@ -214,7 +214,7 @@ public sealed class StatisticsViewModel : ObservableObject
             CoverPath = g.CoverPath,
             TimeText = Hours(g.PlayTimeSeconds / 3600.0),
             BarWidth = Math.Max(4, g.PlayTimeSeconds / (double)maxGameTime * GameTrack),
-            BarColor = "#5E9E2F",
+            BarColor = "#7B55D9",
         }).ToList();
 
         // --- Полоса статусов + легенда ---

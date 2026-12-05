@@ -41,10 +41,36 @@
             </Border>
 
             <StackPanel Margin="24" Spacing="22">
-                <TextBlock Text="{Binding Message}"
-                           FontSize="14" LineHeight="20"
-                           Foreground="#E6FFFFFF"
-                           TextWrapping="Wrap" />
+                <StackPanel Spacing="12">
+                    <TextBlock Text="{Binding Message}"
+                               FontSize="14" LineHeight="20"
+                               Foreground="#E6FFFFFF"
+                               TextWrapping="Wrap" />
+
+                    <!-- Что именно затронет действие: папки и их размер -->
+                    <Border x:Name="DetailBox"
+                            Background="{StaticResource FillPressed}"
+                            BorderBrush="{StaticResource StrokeHairline}" BorderThickness="1"
+                            CornerRadius="{StaticResource RadiusS}"
+                            Padding="12,9"
+                            IsVisible="{Binding HasDetail}">
+                        <TextBlock x:Name="DetailText"
+                                   Text="{Binding Detail}"
+                                   FontSize="13" LineHeight="19"
+                                   Foreground="{StaticResource TextSecondary}"
+                                   TextWrapping="Wrap" />
+                    </Border>
+
+                    <TextBlock Classes="hint" FontSize="12" LineHeight="17"
+                               Text="{Binding Note}"
+                               IsVisible="{Binding HasNote}" />
+
+                    <CheckBox x:Name="OptionCheck"
+                              Content="{Binding OptionText}"
+                              IsChecked="{Binding OptionChecked}"
+                              FontSize="13"
+                              IsVisible="{Binding HasOption}" />
+                </StackPanel>
 
                 <!-- Фокус по умолчанию — на «Отмена»; у опасной кнопки нет IsDefault,
                      поэтому Enter не удаляет и не закрывает лаунчер -->
@@ -52,10 +78,12 @@
                             HorizontalAlignment="Right"
                             Spacing="10">
                     <Button x:Name="CancelButton"
-                            Classes="ghost dlg" Content="Отмена"
+                            Classes="ghost dlg" Content="{Binding CancelText}"
                             IsCancel="True"
                             Command="{Binding CancelCommand}" />
-                    <Button Classes="danger" Content="{Binding ConfirmText}"
+                    <Button x:Name="ConfirmButton"
+                            Classes="danger" Content="{Binding ConfirmText}"
+                            IsVisible="{Binding HasConfirm}"
                             Command="{Binding ConfirmCommand}" />
                 </StackPanel>
             </StackPanel>

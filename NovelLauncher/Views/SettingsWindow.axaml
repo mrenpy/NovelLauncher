@@ -20,6 +20,53 @@
         <vm:SettingsViewModel />
     </Design.DataContext>
 
+    <Window.Styles>
+        <!-- Поле сочетания клавиш: выглядит как поле ввода, по щелчку ждёт нажатия -->
+        <Style Selector="Button.keybox">
+            <Setter Property="Background" Value="{StaticResource BgChrome}" />
+            <Setter Property="BorderBrush" Value="{StaticResource StrokeControl}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="{StaticResource RadiusS}" />
+            <Setter Property="Foreground" Value="{StaticResource TextBody}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.keybox:pointerover /template/ ContentPresenter#PART_ContentPresenter, Button.keybox:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource BgChrome}" />
+            <Setter Property="BorderBrush" Value="{StaticResource StrokeControlHover}" />
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+        <Style Selector="Button.keybox:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+        </Style>
+        <!-- Ждёт нажатия: акцентная рамка и текст-приглашение (после :pointerover) -->
+        <Style Selector="Button.keybox.capture /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+        </Style>
+
+        <!-- Сброс сочетания: значок 32×32 вровень с полем -->
+        <Style Selector="Button.keyreset">
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="{StaticResource RadiusS}" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.keyreset:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource FillHoverStrong}" />
+        </Style>
+        <Style Selector="Button.keyreset:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource FillHover}" />
+        </Style>
+    </Window.Styles>
+
     <!-- 1px-рамка вместо системной кромки безрамочного окна (без тени) -->
     <Border BorderBrush="#2EFFFFFF" BorderThickness="1">
     <DockPanel>
@@ -63,8 +110,55 @@
                         Command="{Binding BrowseRenPyCommand}" />
             </Grid>
             <TextBlock Classes="hint"
-                       Text="Путь к renpy.exe — нужен для игр с движком «Ren'Py (SDK)»"
+                       Text="Путь к renpy.exe — нужен для игр с движком «Ren'Py (SDK)»."
                        TextWrapping="Wrap" />
+        </StackPanel>
+
+        <StackPanel Spacing="8">
+            <TextBlock Classes="section sm" Text="КЛАВИШИ В ИГРЕ" />
+            <!-- Поля фиксированной ширины: кнопка сброса появляется справа от поля,
+                 когда сочетание не стандартное, и ничего не сдвигает -->
+            <Grid ColumnDefinitions="132,220,32" RowDefinitions="Auto,Auto"
+                  HorizontalAlignment="Left"
+                  ColumnSpacing="8" RowSpacing="8">
+                <TextBlock Text="Меню в игре" FontSize="13"
+                           Foreground="{StaticResource TextBody}"
+                           VerticalAlignment="Center" />
+                <Button x:Name="MenuKeyBox" Grid.Column="1" Classes="keybox"
+                        Classes.capture="{Binding CapturingMenuKey}"
+                        Content="{Binding MenuKeyText}"
+                        Command="{Binding CaptureKeyCommand}"
+                        CommandParameter="{x:Static vm:SettingsViewModel+KeyField.Menu}"
+                        LostFocus="OnKeyBoxLostFocus" />
+                <Button x:Name="MenuKeyReset" Grid.Column="2" Classes="ghost keyreset"
+                        ToolTip.Tip="Вернуть Shift+Tab"
+                        IsVisible="{Binding MenuKeyChanged}"
+                        Command="{Binding ResetMenuKeyCommand}">
+                    <PathIcon Data="{x:Static h:IconPack.Restore}" Width="14" Height="14" />
+                </Button>
+
+                <TextBlock Grid.Row="1" Text="Скриншот" FontSize="13"
+                           Foreground="{StaticResource TextBody}"
+                           VerticalAlignment="Center" />
+                <Button x:Name="ScreenshotKeyBox" Grid.Row="1" Grid.Column="1" Classes="keybox"
+                        Classes.capture="{Binding CapturingScreenshotKey}"
+                        Content="{Binding ScreenshotKeyText}"
+                        Command="{Binding CaptureKeyCommand}"
+                        CommandParameter="{x:Static vm:SettingsViewModel+KeyField.Screenshot}"
+                        LostFocus="OnKeyBoxLostFocus" />
+                <Button x:Name="ScreenshotKeyReset" Grid.Row="1" Grid.Column="2" Classes="ghost keyreset"
+                        ToolTip.Tip="Вернуть F12"
+                        IsVisible="{Binding ScreenshotKeyChanged}"
+                        Command="{Binding ResetScreenshotKeyCommand}">
+                    <PathIcon Data="{x:Static h:IconPack.Restore}" Width="14" Height="14" />
+                </Button>
+            </Grid>
+            <TextBlock FontSize="12" LineHeight="17" TextWrapping="Wrap"
+                       Foreground="{StaticResource DangerTextBrush}"
+                       Text="{Binding KeyError}"
+                       IsVisible="{Binding HasKeyError}" />
+            <TextBlock Classes="hint"
+                       Text="Щёлкните по полю и нажмите новое сочетание, Esc — оставить прежнее. Меню лаунчера открывается в играх на Ren'Py." />
         </StackPanel>
 
         <StackPanel Spacing="8">
@@ -82,7 +176,7 @@
 
         <StackPanel Orientation="Horizontal"
                     HorizontalAlignment="Right"
-                    Spacing="8"
+                    Spacing="10"
                     Margin="0,2,0,0">
             <Button Classes="ghost dlg" Content="Отмена"
                     IsCancel="True"

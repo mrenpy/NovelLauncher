@@ -9,8 +9,11 @@
 //  - "CHEAT <code>" — выполняет Python в главном потоке Ren'Py (через очередь
 //    агента), отвечает "OK[ <текст>]" / "ERR:<код>";
 //  - "STATUS" — "OK renpy=<-1|0|1> input=<0|1> agent=<0|1>" (диагностика);
-//  - Shift+Tab — меню оверлея, только в Ren'Py: клавишу перехватывает своя
-//    оконная процедура, а само меню рисует игра (агент nl_agent.py).
+//  - "KEYS <код> <модификаторы>" — клавиши меню оверлея из настроек лаунчера
+//    (код клавиши Windows; модификаторы: 1 Ctrl, 2 Alt, 4 Shift), отвечает "OK";
+//  - клавиши меню (пока не пришло KEYS — Shift+Tab) — меню оверлея, только
+//    в Ren'Py: клавишу перехватывает своя оконная процедура, а само меню
+//    рисует игра (агент nl_agent.py).
 //
 // Для event-driven движков (Ren'Py/SDL — кадр только по событию) после
 // команд помечаем окно к перерисовке (RedrawWindow, асинхронно), чтобы игра
@@ -157,11 +160,12 @@ static void KickWindow()
 
 // ------------------------- PNG: декод спрайта / кодирование кадра --------
 
-static int LoadToastPixels()
+static int LoadToastFile(const WCHAR* name)
 {
     WCHAR path[MAX_PATH];
     lstrcpyW(path, g_dllDir);
-    lstrcatW(path, L"toast.png");
+    lstrcatW(path, name);
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return -1;
 
     Gdiplus::Bitmap* bmp = Gdiplus::Bitmap::FromFile(path);
     if (!bmp || bmp->GetLastStatus() != Gdiplus::Ok) { if (bmp) delete bmp; return -1; }
@@ -182,7 +186,18 @@ static int LoadToastPixels()
         g_texW = (int)w; g_texH = (int)hgt;
     }
     delete bmp;
-    return g_texW > 0 ? 0 : -1;
+    if (g_texW > 0) return 0;
+    HeapFree(GetProcessHeap(), 0, g_pixels);
+    g_pixels = nullptr;
+    return -1;
+}
+
+/// Тост: toast_user.png — его рисует лаунчер, когда клавиша скриншота своя
+/// (в подписи она названа), иначе стандартный toast.png с «F12».
+static int LoadToastPixels()
+{
+    if (LoadToastFile(L"toast_user.png") == 0) return 0;
+    return LoadToastFile(L"toast.png");
 }
 
 static CLSID PngClsid()
@@ -768,18 +783,22 @@ static void DrawSpriteGL(GLuint tex, int tw, int th, float x, float y,
 // внутри Ren'Py и показывает меню своим Displayable в отдельном контексте.
 // DLL только:
 //  - определяет, что игра на Ren'Py;
-//  - перехватывает Shift+Tab своей оконной процедурой поверх процедуры игры
-//    (в Ren'Py Tab — переключатель пропуска, а Shift при этом не учитывается)
-//    и передаёт агенту команду «menu»;
+//  - перехватывает клавиши меню (Shift+Tab, если в настройках лаунчера не заданы
+//    другие) своей оконной процедурой поверх процедуры игры (в Ren'Py Tab —
+//    переключатель пропуска, а Shift при этом не учитывается) и передаёт
+//    агенту команду «menu»;
 //  - доставляет агенту команды лаунчера и возвращает ответы.
-// В играх не на Ren'Py меню нет, и Shift+Tab уходит игре нетронутым.
+// В играх не на Ren'Py меню нет, и клавиши меню уходят игре нетронутыми.
 
 static volatile LONG g_isRenPy = -1;            // -1 ещё не знаем, 0 нет, 1 да
 static volatile LONG g_agentLoaded = 0;         // агент хотя бы раз загружен
-static volatile LONG g_menuReq = 0;             // нажат Shift+Tab — передать агенту
+static volatile LONG g_menuReq = 0;             // нажаты клавиши меню — передать агенту
+// Клавиши меню одним числом: код клавиши | модификаторы << 16 (1 Ctrl, 2 Alt, 4 Shift).
+// Меняет команда KEYS из потока pipe, читают оконная процедура игры и AgentThread.
+static volatile LONG g_menuKey = VK_TAB | (4 << 16);
 static HWND   g_subHwnd = NULL;                 // окно, где стоит наша оконная процедура
 static const WCHAR* NL_ORIG_PROC = L"NL.OVL.OrigWndProc";
-static volatile BYTE g_swallowTab = 0;          // нажатие Tab проглочено — глотаем и отпускание
+static volatile LONG g_swallowVk = 0;           // нажатие этой клавиши проглочено — глотаем и отпускание
 static CRITICAL_SECTION g_agentCs;              // загрузка агента — по одному потоку
 
 // ------------------------- embedded Python (Ren'Py) -----------------------
@@ -1051,31 +1070,51 @@ static bool GameIsForeground()
     return pid == GetCurrentProcessId();
 }
 
-// ------------------------- перехват Shift+Tab -------------------------
+// ------------------------- перехват клавиш меню -------------------------
 
-/// true — сообщение проглотить. Глотаем только Shift+Tab целиком (нажатие,
-/// символ и отпускание Tab): остальной ввод при открытом меню разбирает само
-/// меню внутри Ren'Py.
+/// Ctrl / Alt / Shift, зажатые сейчас: 1, 2, 4. async — по состоянию клавиатуры
+/// (для опроса из своего потока), иначе — на момент сообщения окна игры.
+static int HeldMods(bool async)
+{
+    int mods = 0;
+    if ((async ? GetAsyncKeyState(VK_CONTROL) : GetKeyState(VK_CONTROL)) & 0x8000) mods |= 1;
+    if ((async ? GetAsyncKeyState(VK_MENU) : GetKeyState(VK_MENU)) & 0x8000) mods |= 2;
+    if ((async ? GetAsyncKeyState(VK_SHIFT) : GetKeyState(VK_SHIFT)) & 0x8000) mods |= 4;
+    return mods;
+}
+
+/// true — сообщение проглотить. Глотаем только клавиши меню целиком (нажатие,
+/// символ и отпускание клавиши): остальной ввод при открытом меню разбирает само
+/// меню внутри Ren'Py. Модификаторы должны совпасть точно: Shift+Tab не
+/// срабатывает на Ctrl+Shift+Tab.
 static bool FilterInput(UINT msg, WPARAM wp, LPARAM lp)
 {
     if (g_isRenPy != 1) return false;
     switch (msg)
     {
-    case WM_KEYDOWN:
-        if ((wp & 0xFF) == VK_TAB && (GetKeyState(VK_SHIFT) & 0x8000)
-            && !(GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000))
+    case WM_KEYDOWN: case WM_SYSKEYDOWN:     // с Alt нажатие приходит как WM_SYSKEYDOWN
+    {
+        LONG key = g_menuKey;
+        if ((LONG)(wp & 0xFF) == (key & 0xFF) && HeldMods(false) == ((key >> 16) & 7))
         {
             if (!(lp & (1 << 30))) InterlockedExchange(&g_menuReq, 1);   // не автоповтор
-            g_swallowTab = 1;
+            g_swallowVk = key & 0xFF;
             return true;
         }
         return false;
-    case WM_KEYUP:
+    }
+    case WM_KEYUP: case WM_SYSKEYUP:
         // Отпускание глотаем, только если глотали нажатие.
-        if ((wp & 0xFF) == VK_TAB && g_swallowTab) { g_swallowTab = 0; return true; }
+        if (g_swallowVk && (LONG)(wp & 0xFF) == g_swallowVk) { g_swallowVk = 0; return true; }
         return false;
-    case WM_CHAR: case WM_DEADCHAR:
-        return wp == L'\t' && g_swallowTab;
+    case WM_CHAR: case WM_DEADCHAR: case WM_SYSCHAR: case WM_SYSDEADCHAR:
+        // Символ от проглоченного нажатия (Tab, буква с Ctrl) игре тоже не нужен.
+        // Клавишу уже отпустили, а отпускание до нас не дошло — больше не глотаем.
+        if (g_swallowVk && !(GetKeyState((int)g_swallowVk) & 0x8000)) g_swallowVk = 0;
+        return g_swallowVk != 0;
+    case WM_KILLFOCUS:
+        g_swallowVk = 0;                     // отпускание уйдёт другому окну
+        return false;
     }
     return false;
 }
@@ -1112,7 +1151,7 @@ static void EnsureSubclass()
     g_subHwnd = w;
 }
 
-/// Служебный поток: определяет Ren'Py, ставит перехват Shift+Tab, загружает
+/// Служебный поток: определяет Ren'Py, ставит перехват клавиш меню, загружает
 /// агента и передаёт ему запрос меню, будит игру по окончании тоста.
 /// В простое не делает ничего, кроме короткой проверки раз в 30 мс.
 static DWORD WINAPI AgentThread(LPVOID)
@@ -1152,8 +1191,9 @@ static DWORD WINAPI AgentThread(LPVOID)
 
         if (g_isRenPy == 1 && !g_subHwnd)
         {
-            // Запасной путь без перехвата: опрос клавиш (Tab при этом доходит до игры).
-            bool combo = (GetAsyncKeyState(VK_SHIFT) & 0x8000) && (GetAsyncKeyState(VK_TAB) & 0x8000);
+            // Запасной путь без перехвата: опрос клавиш (сама клавиша при этом доходит до игры).
+            LONG key = g_menuKey;
+            bool combo = (GetAsyncKeyState(key & 0xFF) & 0x8000) && HeldMods(true) == ((key >> 16) & 7);
             if (combo && !wasCombo && GameIsForeground()) InterlockedExchange(&g_menuReq, 1);
             wasCombo = combo;
         }
@@ -1450,6 +1490,18 @@ static DWORD WINAPI PipeServer(LPVOID)
             {
                 InterlockedExchange64(&g_showTick, (LONG64)GetTickCount64());
                 WakeGame();            // event-driven игры — разбудить кадр
+            }
+            else if (n > 5 && memcmp(buf, "KEYS ", 5) == 0)
+            {
+                // Клавиши меню из настроек лаунчера: код клавиши и модификаторы.
+                int vk = 0, mods = -1;
+                if (sscanf_s(buf + 5, "%d %d", &vk, &mods) == 2
+                    && vk > 0 && vk < 0xFF && mods >= 0 && mods <= 7)
+                {
+                    InterlockedExchange(&g_menuKey, vk | (mods << 16));
+                    PipeReply(pipe, "OK");
+                }
+                else PipeReply(pipe, "ERR:keys");
             }
             else if ((n > 6 && memcmp(buf, "AGENT ", 6) == 0)
                   || (n > 6 && memcmp(buf, "CHEAT ", 6) == 0))

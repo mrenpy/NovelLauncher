@@ -133,7 +133,7 @@
                         <Border Width="4" Height="13" VerticalAlignment="Bottom"
                                 CornerRadius="1" Background="#99FFFFFF" />
                         <Border Width="4" Height="18" VerticalAlignment="Bottom"
-                                CornerRadius="1" Background="#5E9E2F" />
+                                CornerRadius="1" Background="{StaticResource AccentBrush}" />
                     </StackPanel>
                     <TextBlock Text="СТАТИСТИКА"
                                FontSize="16" FontWeight="SemiBold"
