@@ -30,7 +30,9 @@ public readonly record struct WindowBounds(int X, int Y, double Width, double He
 ///   --bounds=X,Y,W,H       положение и размер обычного окна
 ///   --attach=PID:GAMEID[:TICKS]  продолжить учёт времени запущенной игры (можно несколько)
 ///   --recovery-count=N     какой это перезапуск подряд (защита от петли, см. HangWatchdog)
-///   --recovery-reason=…    почему перезапустились: ui-hang, render-errors, startup, rescue
+///   --recovery-reason=…    почему перезапустились: ui-hang, render-errors, render-spin, startup, rescue
+/// Отдельно — --probe-thread=PID:TID:файл: не запуск лаунчера, а короткий замер потока
+/// другого экземпляра (см. ThreadProbe); разбирается в Program.Main раньше всего остального.
 /// </summary>
 public sealed class StartupOptions
 {

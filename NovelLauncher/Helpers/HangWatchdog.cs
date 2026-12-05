@@ -31,6 +31,11 @@ namespace NovelLauncher.Helpers;
 ///    не ответило — перезапуск: время игр в БД, новый экземпляр с теми же играми
 ///    и состоянием окна, этот процесс — TerminateProcess (обычное завершение
 ///    само может повиснуть на ожидании потока отрисовки).
+///  - Поток отрисовки сам по себе: раз в 5 с смотрим, сколько процессора он съел.
+///    Занят на 90% ядра 45 с подряд, а UI-поток при этом простаивает — отрисовка
+///    застряла (после сна ноутбука так бывает и при живом интерфейсе: окно не
+///    перерисовывается, ядро занято, ошибок в логе нет). Замеряем, где именно он
+///    крутится (ThreadProbe), и перезапускаемся так же, как при зависании.
 ///  - Подряд не больше 3 перезапусков за 30 минут; если зависание связано с
 ///    видеокартой и повторяется — новый экземпляр рисует процессором.
 ///  - logs\sessions.txt всегда отражает идущие игры: если процесс умрёт без
@@ -53,6 +58,15 @@ public static class HangWatchdog
     private const long ExternalCallMaxMs = 5 * 60_000;
     private const int MaxRestartsInChain = 3;
     private static readonly TimeSpan ChainWindow = TimeSpan.FromMinutes(30);
+
+    // Зацикленный поток отрисовки: 10 замеров через 5 с — окно 45 с.
+    private const long SpinSampleMs = 5000;
+    private const int SpinSamples = 10;
+    private const double SpinLoad = 0.9;             // средняя доля ядра за всё окно
+    private const double SpinSegmentLoad = 0.75;     // и в каждой его трети: нагрузка непрерывна
+    private const double SpinUiMaxLoad = 0.25;       // UI-поток занят — это он рисует что-то тяжёлое
+    private const long SpinQuietMs = 30 * 60_000;    // перезапуск не вышел — не повторять каждые 5 с
+    private const int RenderLookupTries = 6;
 
     private static long _awakeMs;
     private static Thread? _thread;
@@ -78,6 +92,14 @@ public static class HangWatchdog
     private static WindowSnapshot? _snapshot;
     private static (long Start, long End, string Name)[] _modules = Array.Empty<(long, long, string)>();
 
+    // Потоки отрисовки Avalonia и замеры их процессорного времени — только на потоке сторожа.
+    private static IntPtr _uiThreadHandle;
+    private static readonly List<RenderThread> RenderThreads = new();
+    private static int _renderLookups;
+    private static long _renderLookupAt = long.MinValue / 2;
+    private static long _spinSampledAt = long.MinValue / 2;
+    private static long _spinQuietUntil = long.MinValue / 2;
+
     /// <summary>Сколько миллисекунд процесс «бодрствовал» с запуска сторожа (без сна). Из любого потока.</summary>
     public static long AwakeMs => Interlocked.Read(ref _awakeMs);
 
@@ -101,9 +123,21 @@ public static class HangWatchdog
         public readonly List<long> ProbeFailures = new();
         public bool GpuRelated;
         public string? Report;   // снимок потоков с WRN — его же пишем при перезапуске
+        public int ProbeThreadId; // где смотреть перед перезапуском: самый занятой поток или сам UI
     }
 
     private readonly record struct ThreadTimes(TimeSpan User, TimeSpan Kernel);
+
+    /// <summary>Замер: часы (мс) и накопленное процессорное время потока отрисовки и UI-потока (по 100 нс).</summary>
+    private readonly record struct SpinSample(long Wall, long User, long Kernel, long Ui);
+
+    private sealed class RenderThread
+    {
+        public required int Id;
+        public required IntPtr Handle;
+        public required string Name;
+        public readonly List<SpinSample> Samples = new();
+    }
 
     /// <summary>Запуск — из Program.Main, на будущем UI-потоке (его id запоминаем).</summary>
     public static void Start()
@@ -117,6 +151,7 @@ public static class HangWatchdog
             Marshal.PrelinkAll(typeof(HangWatchdog));
             _ = SnapshotThreads();
             RefreshModules();
+            _uiThreadHandle = OpenThread(ThreadQueryLimitedInformation, false, (uint)_uiThreadId);
         }
         catch
         {
@@ -240,6 +275,8 @@ public static class HangWatchdog
 
         PostBeatIfDue(now);
 
+        if (CheckRenderSpin(now, shuttingDown)) return;
+
         var late = Volatile.Read(ref _beatOutstanding) == 1 ? now - _beatPostedAt : 0;
         if (late < 5000)
         {
@@ -300,9 +337,129 @@ public static class HangWatchdog
         if (shuttingDown) return;
         if (Volatile.Read(ref _externalCalls) > 0 && now - _externalSince < ExternalCallMaxMs) return;
 
+        // Последнее перед перезапуском: где стоит (или крутится) виновный поток.
+        var probed = e.ProbeThreadId != 0 ? e.ProbeThreadId : _uiThreadId;
+        var probe = ThreadProbe.Run(probed);
         Recover("ui-hang", uiAlive: false, gpuRelated: e.GpuRelated,
             details: $"Интерфейс не отвечает {late / 1000} с (окно не ответило {recentFailures} раз за 15 с). " +
-                     (e.Report is not null ? "Снимок на 10-й секунде: " + e.Report : string.Empty));
+                     (e.Report is not null ? "Снимок на 10-й секунде: " + e.Report : string.Empty) +
+                     (probe is not null ? $" Замер потока #{probed}{(probed == _uiThreadId ? " «UI»" : string.Empty)}: {probe}." : string.Empty));
+    }
+
+    // ------------------------------------------------------------------ зацикленная отрисовка
+
+    /// <summary>
+    /// Поток отрисовки занят почти на всё ядро 45 с подряд, а UI-поток простаивает —
+    /// отрисовка застряла. true — перезапуск начат (или не удался и отложен).
+    /// </summary>
+    private static bool CheckRenderSpin(long now, bool shuttingDown)
+    {
+        var wall = Environment.TickCount64;
+        if (wall - _spinSampledAt < SpinSampleMs) return false;
+        _spinSampledAt = wall;
+        if (now < _spinQuietUntil) return false;
+
+        if (RenderThreads.Count == 0)
+        {
+            FindRenderThreads(now);
+            if (RenderThreads.Count == 0) return false;
+        }
+
+        if (!TryThreadCpu(_uiThreadHandle, out var uiUser, out var uiKernel)) return false;
+        var ui = uiUser + uiKernel;
+
+        for (var i = RenderThreads.Count - 1; i >= 0; i--)
+        {
+            var t = RenderThreads[i];
+            if (!TryThreadCpu(t.Handle, out var user, out var kernel))
+            {
+                // Поток завершился (Avalonia пересоздала отрисовку) — ищем заново.
+                CloseHandle(t.Handle);
+                RenderThreads.RemoveAt(i);
+                _renderLookups = 0;
+                continue;
+            }
+
+            var samples = t.Samples;
+            // Сторож сам долго не получал время — такой отрезок не показатель.
+            if (samples.Count > 0 && wall - samples[^1].Wall > SpinSampleMs * 3) samples.Clear();
+            samples.Add(new SpinSample(wall, user, kernel, ui));
+            if (samples.Count > SpinSamples) samples.RemoveAt(0);
+            if (samples.Count < SpinSamples) continue;
+
+            var first = samples[0];
+            var last = samples[^1];
+            var span = (last.Wall - first.Wall) * 10_000.0; // мс -> 100 нс
+            var userLoad = (last.User - first.User) / span;
+            var kernelLoad = (last.Kernel - first.Kernel) / span;
+            var uiLoad = (last.Ui - first.Ui) / span;
+            if (userLoad + kernelLoad < SpinLoad || uiLoad > SpinUiMaxLoad) continue;
+
+            var steady = true;
+            var third = (SpinSamples - 1) / 3;
+            for (var s = 0; s < 3 && steady; s++)
+            {
+                var a = samples[s * third];
+                var b = samples[(s + 1) * third];
+                steady = (b.User + b.Kernel - a.User - a.Kernel) / ((b.Wall - a.Wall) * 10_000.0) >= SpinSegmentLoad;
+            }
+            if (!steady) continue;
+
+            if (Debugger.IsAttached || shuttingDown) return false;
+
+            _spinQuietUntil = now + SpinQuietMs;
+            foreach (var r in RenderThreads) r.Samples.Clear();
+
+            var uiLate = Volatile.Read(ref _beatOutstanding) == 1 ? now - _beatPostedAt : 0;
+            var uiAlive = uiLate < 5000;
+            var details = new StringBuilder()
+                .Append($"Поток отрисовки #{t.Id} «{t.Name}» занят на {(userLoad + kernelLoad) * 100:0}% ядра ")
+                .Append($"уже {(last.Wall - first.Wall) / 1000} с (user {userLoad * 100:0}% + ядро {kernelLoad * 100:0}%), ")
+                .Append($"UI-поток — {uiLoad * 100:0}%; ")
+                .Append(uiAlive ? "интерфейс отвечает" : $"интерфейс не отвечает {uiLate / 1000} с")
+                .Append(ProbeWindow() ? ", окно отвечает на сообщения" : ", окно не отвечает на сообщения");
+            if (now - _lastGapAt < 10 * 60_000) details.Append($", после паузы/сна прошло {(now - _lastGapAt) / 1000} с");
+            details.Append('.');
+            if (ThreadProbe.Run(t.Id) is { } probe) details.Append(" Замер потока: ").Append(probe).Append('.');
+
+            Recover("render-spin", uiAlive, gpuRelated: true, details.ToString());
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Потоки отрисовки Avalonia — по именам, которые она им даёт. При отрисовке
+    /// процессором таких потоков нет: несколько попыток — и больше не ищем.
+    /// </summary>
+    private static void FindRenderThreads(long now)
+    {
+        if (_renderLookups >= RenderLookupTries || now - _renderLookupAt < 60_000) return;
+        _renderLookups++;
+        _renderLookupAt = now;
+        try
+        {
+            foreach (var id in SnapshotThreads().Keys)
+            {
+                if (id == _uiThreadId) continue;
+                var name = ThreadName(id);
+                if (name is not ("DwmRenderTimerLoop" or "DxgiRenderTimerLoop" or "RenderTimerLoop")) continue;
+                var handle = OpenThread(ThreadQueryLimitedInformation, false, (uint)id);
+                if (handle != IntPtr.Zero)
+                    RenderThreads.Add(new RenderThread { Id = id, Handle = handle, Name = name });
+            }
+        }
+        catch
+        {
+            // Не нашли — без этой проверки; остальной сторож работает.
+        }
+    }
+
+    /// <summary>Процессорное время потока в единицах по 100 нс. false — потока больше нет.</summary>
+    private static bool TryThreadCpu(IntPtr handle, out long user, out long kernel)
+    {
+        user = kernel = 0;
+        return handle != IntPtr.Zero && GetThreadTimes(handle, out _, out _, out kernel, out user);
     }
 
     private static void PostBeatIfDue(long now)
@@ -350,6 +507,7 @@ public static class HangWatchdog
         _gapSinceFileWrite = true;
         // Отсчёт опоздания пульса начинается заново: время сна — не зависание.
         _beatPostedAt = now;
+        foreach (var r in RenderThreads) r.Samples.Clear();
         if (_episode is not null)
         {
             _episode.Since = now;
@@ -474,6 +632,7 @@ public static class HangWatchdog
     {
         "ui-hang" => "интерфейс завис",
         "render-errors" => "отрисовка не восстанавливается",
+        "render-spin" => "поток отрисовки зациклился",
         "startup" => "интерфейс не запустился",
         _ => reason,
     };
@@ -591,6 +750,11 @@ public static class HangWatchdog
         }
         if (rows.IndexOf(ui) is < 0 or >= 6)
             sb.Append($" UI-поток #{_uiThreadId}: {ui.User * 100:0}%+{ui.Kernel * 100:0}%.");
+
+        // Перед перезапуском посмотрим, где крутится самый занятой поток; никто не занят —
+        // где стоит сам UI-поток.
+        var busiest = rows.FirstOrDefault(r => r.Id != _uiThreadId);
+        e.ProbeThreadId = busiest.User + busiest.Kernel >= 0.5 ? busiest.Id : _uiThreadId;
 
         e.GpuRelated = uiLoad < 0.1 && gpu;
         var kind = uiLoad >= 0.5 ? "UI-поток крутится сам"
@@ -710,6 +874,7 @@ public static class HangWatchdog
     [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenThread(uint access, bool inherit, uint threadId);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll")] private static extern int GetThreadDescription(IntPtr thread, out IntPtr description);
+    [DllImport("kernel32.dll")] private static extern bool GetThreadTimes(IntPtr thread, out long creation, out long exit, out long kernel, out long user);
     [DllImport("kernel32.dll")] private static extern IntPtr LocalFree(IntPtr memory);
     [DllImport("ntdll.dll")]
     private static extern int NtQueryInformationThread(IntPtr thread, int infoClass, out IntPtr info, int length, out int returned);

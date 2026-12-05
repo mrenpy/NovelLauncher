@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Threading;
 using Avalonia.Controls;
+using Avalonia.Media;
+using Avalonia.Rendering.Composition;
 using Avalonia.Threading;
 
 namespace NovelLauncher.Helpers;
@@ -14,6 +16,9 @@ namespace NovelLauncher.Helpers;
 ///   NL_TEST_HANG=ui-block@25:15     … на 15 с (ложная тревога: перезапуска быть не должно)
 ///   NL_TEST_HANG=ui-spin@25         UI-поток крутится в цикле
 ///   NL_TEST_HANG=render-errors@25   10 «ошибок отрисовки» в секунду (путь RenderWatchdog)
+///   NL_TEST_HANG=render-spin@25     настоящий поток отрисовки Avalonia уходит в бесконечный цикл,
+///                                   интерфейс при этом жив (как застрявший после сна видеодрайвер)
+///   NL_TEST_HANG=render-spin@25:30  … на 30 с (ложная тревога: перезапуска быть не должно)
 ///   NL_TEST_HANG_MAXGEN=N           зависать, только пока перезапусков подряд меньше N (по умолчанию 1)
 /// Переменные наследуются перезапущенным экземпляром — так проверяется цепочка перезапусков.
 /// </summary>
@@ -76,10 +81,36 @@ internal static class DebugHangHooks
                             }
                         }) { IsBackground = true, Name = "TestRenderErrors" }.Start();
                         break;
+                    case "render-spin":
+                        // Свой визуал рисуется на потоке отрисовки («DwmRenderTimerLoop»):
+                        // его OnRender и крутит этот поток, держа замок композитора.
+                        if (ElementComposition.GetElementVisual(window)?.Compositor is { } compositor)
+                        {
+                            var visual = compositor.CreateCustomVisual(new SpinHandler(duration));
+                            visual.Size = new Avalonia.Vector(8, 8);
+                            ElementComposition.SetElementChildVisual(window, visual);
+                        }
+                        break;
                 }
             };
             timer.Start();
         };
+    }
+
+    private sealed class SpinHandler : CompositionCustomVisualHandler
+    {
+        private readonly double _seconds;
+        private bool _done;
+
+        public SpinHandler(double seconds) => _seconds = seconds;
+
+        public override void OnRender(ImmediateDrawingContext drawingContext)
+        {
+            if (_done) return;
+            _done = true;
+            var sw = Stopwatch.StartNew();
+            while (_seconds < 0 || sw.Elapsed.TotalSeconds < _seconds) Thread.SpinWait(1000);
+        }
     }
 }
 #endif

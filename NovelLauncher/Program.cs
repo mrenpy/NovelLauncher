@@ -25,6 +25,10 @@ sealed class Program
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public static int Main(string[] args)
     {
+        // Не запуск лаунчера, а замер потока зависшего экземпляра по просьбе его сторожа:
+        // ни мьютекса, ни лога, ни окна.
+        if (ThreadProbe.TryRunAsHelper(args) is { } probeExitCode) return probeExitCode;
+
         var options = StartupOptions.Parse(args);
 
         // Аварийный перезапуск: прежний экземпляр ещё держит мьютекс —
