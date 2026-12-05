@@ -89,6 +89,13 @@ public static partial class GuideDocument
     [GeneratedRegex(@"^(?:[-–]\s|\(?\d{1,3}[.)]\s|\(?[A-Za-zА-Яа-я]\)\s)")]
     private static partial Regex PdfMarkerRegex();
 
+    /// <summary>
+    /// Чем браузер подписывает поля при «Сохранить как PDF»: дата со временем
+    /// («05.12.2026, 09:04», «12/5/26, 9:04 AM») или адрес страницы.
+    /// </summary>
+    [GeneratedRegex(@"^(?:\d{1,4}[./-]\d{1,2}[./-]\d{1,4},?\s+\d{1,2}:\d{2}(?!\d)|(?:https?|file)://\S)")]
+    private static partial Regex PdfBrowserStampRegex();
+
     private sealed class PdfLine
     {
         public readonly StringBuilder Text = new();
@@ -585,6 +592,14 @@ public static partial class GuideDocument
                 return false;
             }
 
+            // Страница одна — сравнивать не с чем. Тогда узнаём хотя бы колонтитулы браузера
+            // (так сохраняют прохождение с сайта): мелкая строка у края, в которой есть дата
+            // со временем или адрес, — вместе с заголовком страницы и «1/1» рядом с ними.
+            bool IsBrowserStamp(List<PdfLine> level)
+                => _pages.Count == 1
+                   && level.All(o => o.Size < _bodySize * 0.9)
+                   && level.Any(o => PdfBrowserStampRegex().IsMatch(o.Value));
+
             for (var index = 0; index < _pages.Count; index++)
             {
                 var page = _pages[index];
@@ -601,7 +616,7 @@ public static partial class GuideDocument
                     var level = edge
                         .Where(o => Math.Abs(o.Base - line.Base) <= 0.3 * Math.Max(o.Size, line.Size))
                         .ToList();
-                    if (!level.All(o => IsRunning(index, o))) continue;
+                    if (!level.All(o => IsRunning(index, o)) && !IsBrowserStamp(level)) continue;
                     foreach (var o in level)
                     {
                         drop.Add(o);
