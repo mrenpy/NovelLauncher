@@ -26,18 +26,29 @@ public sealed partial class ScreenshotItem : ObservableObject, IDisposable
     /// <summary>Миниатюра сейчас декодируется в фоне.</summary>
     public bool IsLoading { get; set; }
 
+    /// <summary>Контейнер сейчас материализован в VirtualizingStackPanel.</summary>
+    public bool IsRealized { get; set; }
+
     /// <summary>Элемент убран из ленты — пришедшую позже миниатюру не показываем.</summary>
     public bool IsDisposed { get; private set; }
 
-    public void SetThumbnail(Bitmap? bitmap)
+    public void SetThumbnail(Bitmap? bitmap, bool requireRealized = false)
     {
         if (IsDisposed || Thumbnail is not null) return;
+        if (requireRealized && !IsRealized) return;
         Thumbnail = bitmap;
+    }
+
+    /// <summary>Снимает ссылку на миниатюру при утилизации контейнера, не помечая элемент удалённым.</summary>
+    public void ReleaseThumbnail()
+    {
+        Thumbnail = null;
     }
 
     public void Dispose()
     {
         IsDisposed = true;
+        IsRealized = false;
         Thumbnail = null; // отвязываем от Image; саму картинку держит кэш
     }
 }

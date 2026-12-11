@@ -57,13 +57,40 @@ public static class PathHelper
     }
 
     /// <summary>
+    /// Проверяет, что нормализованный путь <paramref name="path"/> лежит строго внутри
+    /// каталога <paramref name="directory"/> (защита от Path Traversal вида ..\ ).
+    /// </summary>
+    public static bool IsPathInsideDirectory(string? path, string? directory)
+    {
+        if (string.IsNullOrWhiteSpace(path) || string.IsNullOrWhiteSpace(directory)) return false;
+        try
+        {
+            var root = Path.GetFullPath(directory)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            var full = Path.GetFullPath(path);
+            return full.Length > root.Length
+                && full.StartsWith(root, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Удаляет картинку из Images\ по имени файла.
-    /// Абсолютные/внешние пути не трогает — безопасно вызывать при замене.
+    /// Абсолютные/внешние пути и попытки выхода за пределы Images\ не трогает.
     /// </summary>
     public static void DeleteImageFile(string? fileName)
     {
         if (string.IsNullOrWhiteSpace(fileName) || Path.IsPathFullyQualified(fileName)) return;
-        try { File.Delete(Path.Combine(ImagesDirectory, fileName)); }
+        try
+        {
+            var candidate = Path.GetFullPath(Path.Combine(ImagesDirectory, fileName));
+            if (!IsPathInsideDirectory(candidate, ImagesDirectory)) return;
+            if (File.Exists(candidate)) File.Delete(candidate);
+        }
         catch { /* файл мог быть удалён вручную */ }
     }
 
@@ -86,11 +113,10 @@ public static class PathHelper
         try
         {
             var full = Path.GetFullPath(path);
-            var tempDir = Path.GetFullPath(Path.GetTempPath());
-            if (full.StartsWith(tempDir, StringComparison.OrdinalIgnoreCase)
+            if (IsPathInsideDirectory(full, Path.GetTempPath())
                 && Path.GetFileName(full).StartsWith("nl_", StringComparison.Ordinal))
             {
-                File.Delete(full);
+                if (File.Exists(full)) File.Delete(full);
             }
         }
         catch { /* мусор в temp — не критично */ }

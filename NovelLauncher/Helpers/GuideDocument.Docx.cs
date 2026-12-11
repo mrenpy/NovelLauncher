@@ -55,6 +55,9 @@ public static partial class GuideDocument
         /// <summary>В ячейке больше строк — это не таблица, а вёрстка страницы в таблице.</summary>
         private const int MaxCellLines = 3;
 
+        /// <summary>Максимальная глубина вложенности XML при обходе (защита от StackOverflowException).</summary>
+        private const int MaxXmlDepth = 64;
+
         private readonly ZipArchive _zip;
         private readonly Dictionary<string, string> _links = new(StringComparer.Ordinal);
         private readonly Dictionary<string, DocxStyle> _styles = new(StringComparer.Ordinal);
@@ -439,42 +442,44 @@ public static partial class GuideDocument
         }
 
         /// <summary>Содержимое тела документа, ячейки таблицы или надписи.</summary>
-        private void Body(XElement container, List<DocxBlock> blocks)
+        private void Body(XElement container, List<DocxBlock> blocks, int depth = 0)
         {
+            if (depth > MaxXmlDepth || Truncated) return;
             foreach (var element in container.Elements())
             {
                 if (Truncated) return;
                 switch (element.Name.LocalName)
                 {
                     case "p":
-                        Paragraph(element, blocks);
+                        Paragraph(element, blocks, depth + 1);
                         break;
                     case "tbl":
-                        Table(element, blocks);
+                        Table(element, blocks, depth + 1);
                         break;
                     case "sdt":
-                        if (Child(element, "sdtContent") is { } content) Body(content, blocks);
+                        if (Child(element, "sdtContent") is { } content) Body(content, blocks, depth + 1);
                         break;
                     case "customXml":
                     case "ins":
                     case "moveTo":
-                        Body(element, blocks);
+                        Body(element, blocks, depth + 1);
                         break;
                     case "AlternateContent":
-                        if ((Child(element, "Choice") ?? Child(element, "Fallback")) is { } branch) Body(branch, blocks);
+                        if ((Child(element, "Choice") ?? Child(element, "Fallback")) is { } branch) Body(branch, blocks, depth + 1);
                         break;
                 }
             }
         }
 
-        private void Paragraph(XElement p, List<DocxBlock> blocks)
+        private void Paragraph(XElement p, List<DocxBlock> blocks, int depth = 0)
         {
+            if (depth > MaxXmlDepth || Truncated) return;
             var pPr = Child(p, "pPr");
             var styleId = Child(pPr, "pStyle") is { } ps ? Attr(ps, "val") : _defaultStyle;
             var chain = StyleChain(styleId).ToList();
 
             var para = new DocxParagraph();
-            Inline(p, para);
+            Inline(p, para, depth + 1);
             var text = Clean(para.Text.ToString());
 
             var block = new DocxBlock { Style = styleId, Links = para.Links };
@@ -534,7 +539,7 @@ public static partial class GuideDocument
             foreach (var box in para.Boxes)
             {
                 var start = blocks.Count;
-                Body(box, blocks);
+                Body(box, blocks, depth + 1);
                 if (blocks.Count == start) continue;
                 blocks[start].Break = true;
                 blocks.Add(new DocxBlock { Kind = DocxKind.Blank });
@@ -542,19 +547,20 @@ public static partial class GuideDocument
         }
 
         /// <summary>Текст абзаца: прогоны, ссылки, поля.</summary>
-        private void Inline(XElement container, DocxParagraph para)
+        private void Inline(XElement container, DocxParagraph para, int depth = 0)
         {
+            if (depth > MaxXmlDepth) return;
             foreach (var element in container.Elements())
             {
                 switch (element.Name.LocalName)
                 {
                     case "r":
-                        Run(element, para);
+                        Run(element, para, depth + 1);
                         break;
                     case "hyperlink":
                     {
                         var start = para.Text.Length;
-                        Inline(element, para);
+                        Inline(element, para, depth + 1);
                         if (Attr(element, "id") is { } id && _links.TryGetValue(id, out var url))
                             AddLink(para, url, start);
                         break;
@@ -562,7 +568,7 @@ public static partial class GuideDocument
                     case "fldSimple":
                     {
                         var start = para.Text.Length;
-                        Inline(element, para);
+                        Inline(element, para, depth + 1);
                         if (FieldUrl(Attr(element, "instr")) is { } url) AddLink(para, url, start);
                         break;
                     }
@@ -576,17 +582,18 @@ public static partial class GuideDocument
                     case "bdo":
                     case "oMath":
                     case "oMathPara":
-                        Inline(element, para);
+                        Inline(element, para, depth + 1);
                         break;
                     case "AlternateContent":
-                        if ((Child(element, "Choice") ?? Child(element, "Fallback")) is { } branch) Inline(branch, para);
+                        if ((Child(element, "Choice") ?? Child(element, "Fallback")) is { } branch) Inline(branch, para, depth + 1);
                         break;
                 }
             }
         }
 
-        private void Run(XElement run, DocxParagraph para)
+        private void Run(XElement run, DocxParagraph para, int depth = 0)
         {
+            if (depth > MaxXmlDepth) return;
             foreach (var element in run.Elements())
             {
                 switch (element.Name.LocalName)
@@ -621,7 +628,7 @@ public static partial class GuideDocument
                                 para.Boxes.Add(box);
                         break;
                     case "AlternateContent":
-                        if ((Child(element, "Choice") ?? Child(element, "Fallback")) is { } branch) Run(branch, para);
+                        if ((Child(element, "Choice") ?? Child(element, "Fallback")) is { } branch) Run(branch, para, depth + 1);
                         break;
                     case "fldChar":
                         FieldChar(Attr(element, "fldCharType"), para);
@@ -691,8 +698,9 @@ public static partial class GuideDocument
             return sb.ToString();
         }
 
-        private void Table(XElement table, List<DocxBlock> blocks)
+        private void Table(XElement table, List<DocxBlock> blocks, int depth = 0)
         {
+            if (depth > MaxXmlDepth || Truncated) return;
             var first = true;
             foreach (var row in table.Elements())
             {
@@ -716,7 +724,7 @@ public static partial class GuideDocument
                     };
                     if (cellElement is null) continue;
                     var content = new List<DocxBlock>();
-                    Body(cellElement, content);
+                    Body(cellElement, content, depth + 1);
                     content.RemoveAll(b => b.Kind == DocxKind.Blank);
                     cells.Add(content);
                 }

@@ -24,9 +24,27 @@ public partial class ConfirmDialogWindow : Window
             WindowDrag.Begin(this, grip, e);
     }
 
+    private ConfirmDialogViewModel? _vm;
+
     private void OnDataContextChanged(object? sender, System.EventArgs e)
     {
-        if (DataContext is ConfirmDialogViewModel vm)
-            vm.CloseRequested += (_, result) => Close(result);
+        if (_vm is not null)
+            _vm.CloseRequested -= OnCloseRequested;
+
+        _vm = DataContext as ConfirmDialogViewModel;
+        if (_vm is not null)
+            _vm.CloseRequested += OnCloseRequested;
+    }
+
+    private void OnCloseRequested(object? sender, bool result) => Close(result);
+
+    protected override void OnClosed(System.EventArgs e)
+    {
+        if (_vm is not null)
+        {
+            _vm.CloseRequested -= OnCloseRequested;
+            _vm = null;
+        }
+        base.OnClosed(e);
     }
 }

@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Avalonia.Platform.Storage;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Microsoft.EntityFrameworkCore;
 using NovelLauncher.Data;
 using NovelLauncher.Helpers;
 using NovelLauncher.Models;
@@ -26,11 +27,14 @@ public partial class LaunchTargetItemVm : ObservableObject
 
 public partial class AddEditGameViewModel : ViewModelBase
 {
+    private const long MaxImageDownloadBytes = 20L * 1024 * 1024;
     private static readonly HttpClient Http = CreateHttpClient();
+    private readonly List<string> _tempDownloads = new();
+    private bool _saved;
 
     private static HttpClient CreateHttpClient()
     {
-        var client = new HttpClient();
+        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("NovelLauncher/1.0");
         return client;
     }
@@ -151,9 +155,9 @@ public partial class AddEditGameViewModel : ViewModelBase
     {
         // Источники автодополнения — сразу из БД.
         using var db = new LauncherDbContext();
-        foreach (var tag in db.Tags.OrderBy(t => t.Name).ToList())
+        foreach (var tag in db.Tags.AsNoTracking().OrderBy(t => t.Name).ToList())
             AllTags.Add(tag);
-        foreach (var genre in db.Games.Select(g => g.Genres).AsEnumerable()
+        foreach (var genre in db.Games.AsNoTracking().Select(g => g.Genres).AsEnumerable()
                                 .SelectMany(ParseNames)
                                 .Distinct(StringComparer.OrdinalIgnoreCase)
                                 .OrderBy(x => x))
@@ -389,9 +393,9 @@ public partial class AddEditGameViewModel : ViewModelBase
         IsComputingSize = true;
         try
         {
-            var size = await Task.Run(() => roots.Sum(SumDirectorySize));
-            if (size > 0)
-                SizeBytes = size;
+            var measure = await Task.Run(() => GameFiles.Size(roots, TimeSpan.FromSeconds(15)));
+            if (measure.Bytes > 0)
+                SizeBytes = measure.Bytes;
         }
         finally
         {
@@ -414,31 +418,6 @@ public partial class AddEditGameViewModel : ViewModelBase
 
     private bool CanComputeSize() => !IsComputingSize;
 
-    /// <summary>Сумма длин файлов в папке рекурсивно; недоступные ветки пропускаются.</summary>
-    private static long SumDirectorySize(string root)
-    {
-        long total = 0;
-        var pending = new Stack<string>();
-        pending.Push(root);
-        while (pending.Count > 0)
-        {
-            var dir = pending.Pop();
-            string[] entries;
-            try { entries = Directory.GetFiles(dir); }
-            catch { continue; }
-            foreach (var file in entries)
-            {
-                try { total += new FileInfo(file).Length; }
-                catch { /* файл мог исчезнуть между перечислением и чтением */ }
-            }
-            try { entries = Directory.GetDirectories(dir); }
-            catch { continue; }
-            foreach (var sub in entries)
-                pending.Push(sub);
-        }
-        return total;
-    }
-
     /// <summary>
     /// Спрашивает URL, качает картинку во временный файл (префикс nl_)
     /// и возвращает его путь. Ошибки — уведомлением, не падением.
@@ -450,11 +429,44 @@ public partial class AddEditGameViewModel : ViewModelBase
         var url = await AskUrlAsync();
         if (string.IsNullOrWhiteSpace(url)) return null;
 
+        var trimmedUrl = url.Trim();
+        if (!Uri.TryCreate(trimmedUrl, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            ShowError?.Invoke("Поддерживаются только ссылки http:// и https://.");
+            return null;
+        }
+
         IsBusy = true;
         try
         {
-            var bytes = await Http.GetByteArrayAsync(url.Trim());
-            var extension = DetectImageExtension(url, bytes);
+            using var response = await Http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead);
+            response.EnsureSuccessStatusCode();
+
+            if (response.Content.Headers.ContentLength is { } contentLength && contentLength > MaxImageDownloadBytes)
+            {
+                ShowError?.Invoke("Изображение слишком большое (максимум 20 МБ).");
+                return null;
+            }
+
+            await using var stream = await response.Content.ReadAsStreamAsync();
+            using var memory = new MemoryStream();
+            var buffer = new byte[81920];
+            long totalRead = 0;
+            int read;
+            while ((read = await stream.ReadAsync(buffer)) > 0)
+            {
+                totalRead += read;
+                if (totalRead > MaxImageDownloadBytes)
+                {
+                    ShowError?.Invoke("Изображение слишком большое (максимум 20 МБ).");
+                    return null;
+                }
+                memory.Write(buffer, 0, read);
+            }
+
+            var bytes = memory.ToArray();
+            var extension = DetectImageExtension(bytes);
             if (extension is null)
             {
                 ShowError?.Invoke("По ссылке нет изображения или формат не поддерживается.");
@@ -463,7 +475,13 @@ public partial class AddEditGameViewModel : ViewModelBase
 
             var tempPath = Path.Combine(Path.GetTempPath(), $"nl_{Guid.NewGuid():N}{extension}");
             await File.WriteAllBytesAsync(tempPath, bytes);
+            _tempDownloads.Add(tempPath);
             return tempPath;
+        }
+        catch (TaskCanceledException)
+        {
+            ShowError?.Invoke("Превышено время ожидания загрузки изображения (15 с).");
+            return null;
         }
         catch (Exception ex)
         {
@@ -476,32 +494,53 @@ public partial class AddEditGameViewModel : ViewModelBase
         }
     }
 
-    /// <summary>Расширение по magic bytes; запасной вариант — расширение в URL.</summary>
-    private static string? DetectImageExtension(string url, byte[] bytes)
+    /// <summary>Расширение строго по magic bytes (без доверия расширению в URL).</summary>
+    private static string? DetectImageExtension(byte[] bytes)
     {
-        if (bytes.Length > 11)
-        {
-            if (bytes[0] == 0xFF && bytes[1] == 0xD8) return ".jpg";                          // JPEG
-            if (bytes[0] == 0x89 && bytes[1] == 0x50) return ".png";                          // PNG
-            if (bytes[0] == 0x47 && bytes[1] == 0x49) return ".gif";                          // GIF
-            if (bytes[0] == 0x42 && bytes[1] == 0x4D) return ".bmp";                          // BMP
-            if (bytes[0] == 0x52 && bytes[1] == 0x49                                          // RIFF
-                && bytes[8] == 0x57 && bytes[9] == 0x45) return ".webp";                      // ..WEBP
-        }
+        if (bytes.Length < 12) return null;
 
-        try
-        {
-            var ext = Path.GetExtension(new Uri(url).AbsolutePath).ToLowerInvariant();
-            if (ext is ".jpg" or ".jpeg" or ".png" or ".webp" or ".bmp" or ".gif")
-                return ext;
-        }
-        catch { /* кривой URL — обработка выше уже отработала или вернём null */ }
+        if (bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
+            return ".jpg"; // JPEG
+        if (bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47
+            && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A)
+            return ".png"; // PNG
+        if (bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38
+            && (bytes[4] == 0x37 || bytes[4] == 0x39) && bytes[5] == 0x61)
+            return ".gif"; // GIF87a / GIF89a
+        if (bytes[0] == 0x42 && bytes[1] == 0x4D)
+            return ".bmp"; // BMP
+        if (bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46
+            && bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50)
+            return ".webp"; // RIFF....WEBP
 
         return null;
     }
 
+    /// <summary>
+    /// Удаляет временные файлы nl_*, скачанные в ходе редактирования.
+    /// При отмене удаляются все; при сохранении — только заменённые/очищенные
+    /// (выбранные удалит MainViewModel после копирования в Images\).
+    /// </summary>
+    public void CleanupTempDownloads()
+    {
+        foreach (var path in _tempDownloads)
+        {
+            if (_saved
+                && (string.Equals(path, CoverPath, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(path, BackgroundPath, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(path, CardPath, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            PathHelper.DeleteIfTempDownload(path);
+        }
+        _tempDownloads.Clear();
+    }
+
     [RelayCommand(CanExecute = nameof(CanSave))]
-    private void Save() => CloseRequested?.Invoke(this, true);
+    private void Save()
+    {
+        _saved = true;
+        CloseRequested?.Invoke(this, true);
+    }
 
     [RelayCommand]
     private void Cancel() => CloseRequested?.Invoke(this, false);

@@ -25,9 +25,11 @@ sealed class Program
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public static int Main(string[] args)
     {
+#if DEBUG
         // Не запуск лаунчера, а замер потока зависшего экземпляра по просьбе его сторожа:
-        // ни мьютекса, ни лога, ни окна.
+        // ни мьютекса, ни лога, ни окна. Доступно только в отладочных сборках.
         if (ThreadProbe.TryRunAsHelper(args) is { } probeExitCode) return probeExitCode;
+#endif
 
         var options = StartupOptions.Parse(args);
 

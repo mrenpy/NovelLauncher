@@ -85,21 +85,31 @@ public static class GameFiles
             return "Путь к папке не удалось разобрать.";
         }
 
-        var root = Path.GetPathRoot(folder);
-        if (string.IsNullOrEmpty(root) || Same(Trim(root), folder))
-            return "Это корень диска.";
-        if (SameOrInside(PathHelper.BaseDirectory, folder))
-            return "В этой папке лежит сам лаунчер с библиотекой.";
-        if (ProtectedFolders().Any(special => SameOrInside(special, folder)))
-            return "Это системная или личная папка — в ней лежит не только игра.";
+        // Проверяем саму папку и её реальную цель, если папка или её предок — символическая ссылка / junction.
+        var pathsToValidate = new List<string> { folder };
+        if (!TryCollectLinkTargets(folder, pathsToValidate))
+            return "Не удалось безопасно разрешить ссылку на папку — удалять целиком небезопасно.";
 
-        var others = library
-            .Where(g => g.Id != game.Id && PathsOf(g).Any(p => SameOrInside(p, folder)))
-            .Select(g => $"«{g.Title}»")
-            .ToList();
-        if (others.Count > 0)
-            return "В этой папке лежат и другие игры из библиотеки: "
-                   + string.Join(", ", others.Take(3)) + (others.Count > 3 ? " и ещё " + (others.Count - 3) : string.Empty) + ".";
+        var protectedFolders = ProtectedFolders();
+        var libraryList = library as ICollection<Game> ?? library.ToList();
+        foreach (var candidate in pathsToValidate)
+        {
+            var root = Path.GetPathRoot(candidate);
+            if (string.IsNullOrEmpty(root) || Same(Trim(root), candidate))
+                return "Это корень диска.";
+            if (SameOrInside(PathHelper.BaseDirectory, candidate))
+                return "В этой папке лежит сам лаунчер с библиотекой.";
+            if (protectedFolders.Any(special => SameOrInside(special, candidate)))
+                return "Это системная или личная папка — в ней лежит не только игра.";
+
+            var others = libraryList
+                .Where(g => g.Id != game.Id && PathsOf(g).Any(p => SameOrInside(p, candidate)))
+                .Select(g => $"«{g.Title}»")
+                .ToList();
+            if (others.Count > 0)
+                return "В этой папке лежат и другие игры из библиотеки: "
+                       + string.Join(", ", others.Take(3)) + (others.Count > 3 ? " и ещё " + (others.Count - 3) : string.Empty) + ".";
+        }
 
         // Папку, которую выбрали как папку игры (проект Ren'Py, корень сезонов), считаем
         // игрой целиком. А папка, где лежит .exe, бывает общей: «D:\Games\game.exe» рядом
@@ -113,6 +123,48 @@ public static class GameFiles
                        + string.Join(", ", foreign.Take(3)) + (foreign.Count > 3 ? " и другие" : string.Empty) + ".";
         }
         return null;
+    }
+
+    /// <summary>
+    /// Проверяет ReparsePoint у папки и её предков; добавляет реальные целевые пути
+    /// в <paramref name="targets"/>. Возвращает false, если ссылку не удалось безопасно разрешить.
+    /// </summary>
+    private static bool TryCollectLinkTargets(string folder, List<string> targets)
+    {
+        try
+        {
+            var current = folder;
+            var tail = string.Empty;
+            var depth = 0;
+            while (!string.IsNullOrEmpty(current) && depth++ < 64)
+            {
+                if (Directory.Exists(current)
+                    && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                {
+                    var linkTarget = Directory.ResolveLinkTarget(current, returnFinalTarget: true);
+                    if (linkTarget is not null)
+                    {
+                        var resolvedBase = Trim(Path.GetFullPath(linkTarget.FullName));
+                        var resolvedFull = string.IsNullOrEmpty(tail)
+                            ? resolvedBase
+                            : Trim(Path.GetFullPath(Path.Combine(resolvedBase, tail)));
+                        if (!targets.Any(t => Same(t, resolvedFull)))
+                            targets.Add(resolvedFull);
+                    }
+                }
+
+                var parent = Path.GetDirectoryName(current);
+                if (string.IsNullOrEmpty(parent) || Same(parent, current)) break;
+                var name = Path.GetFileName(current);
+                tail = string.IsNullOrEmpty(tail) ? name : Path.Combine(name, tail);
+                current = parent;
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     /// <summary>Вложенные папки, в которых .exe — обычное дело для одной игры (движок, библиотеки, установщики).</summary>

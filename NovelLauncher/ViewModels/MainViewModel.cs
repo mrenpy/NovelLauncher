@@ -12,7 +12,6 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Win32;
 using NovelLauncher.Converters;
 using NovelLauncher.Data;
 using NovelLauncher.Helpers;
@@ -73,6 +72,12 @@ public partial class MainViewModel : ViewModelBase
 
     /// <summary>Номер последнего вызова SyncScreenshots — отменяет отложенную очистку ленты.</summary>
     private int _shotsSyncToken;
+
+    /// <summary>Ограничитель параллельного декодирования миниатюр скриншотов.</summary>
+    private readonly SemaphoreSlim _shotLoadGate = new(2, 2);
+
+    /// <summary>Сколько первых миниатюр прогреть сразу (видимые + следующая страница).</summary>
+    private const int InitialShotPreloadCount = 8;
 
     /// <summary>Рамка миниатюры скриншота в пикселях: плитка 206×116 DIP при текущем масштабе.</summary>
     private static (int Width, int Height) ShotThumbBox => ThumbnailCache.PixelBox(206, 116);
@@ -336,12 +341,11 @@ public partial class MainViewModel : ViewModelBase
         foreach (var item in Screenshots)
             existing[item.Path] = item;
 
-        var box = ShotThumbBox;
         var next = new List<ScreenshotItem>(files.Count);
         foreach (var f in files)
             next.Add(existing.Remove(f, out var item)
                 ? item
-                : new ScreenshotItem(f, ThumbnailCache.Screenshots.TryGet(f, box.Width, box.Height)));
+                : new ScreenshotItem(f));
 
         Screenshots.Clear();
         foreach (var item in next)
@@ -370,33 +374,70 @@ public partial class MainViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Догружает миниатюры ленты по одной, в фоне — UI не замирает,
-    /// даже если у игры десятки скриншотов, а слабый CPU не грузится целиком.
+    /// Загружает миниатюру для материализованного в VirtualizingStackPanel элемента:
+    /// мгновенно из LRU-кэша либо асинхронно через ограниченный пул _shotLoadGate.
     /// </summary>
-    private async Task LoadScreenshotThumbnailsAsync(int version)
+    public void EnsureScreenshotThumbnail(ScreenshotItem item)
     {
-        foreach (var item in Screenshots.ToList())
+        if (item.IsDisposed || item.Thumbnail is not null) return;
+        var box = ShotThumbBox;
+        if (ThumbnailCache.Screenshots.TryGet(item.Path, box.Width, box.Height) is { } cached)
         {
-            if (version != _shotsVersion) return; // ленту пересобрали — продолжит новый цикл
-            if (item.IsDisposed || item.IsLoading || item.Thumbnail is not null) continue;
+            item.SetThumbnail(cached);
+            return;
+        }
+        if (item.IsLoading) return;
+        _ = LoadSingleScreenshotThumbnailAsync(item, _shotsVersion, warmCacheOnly: false);
+    }
 
-            item.IsLoading = true;
+    private async Task LoadSingleScreenshotThumbnailAsync(ScreenshotItem item, int version, bool warmCacheOnly)
+    {
+        if (item.IsDisposed || item.IsLoading || item.Thumbnail is not null) return;
+        item.IsLoading = true;
+        try
+        {
+            await _shotLoadGate.WaitAsync();
             Bitmap? bitmap = null;
             try
             {
+                if (version != _shotsVersion || item.IsDisposed || item.Thumbnail is not null) return;
+                if (!warmCacheOnly && !item.IsRealized) return;
+
                 var path = item.Path;
                 var box = ShotThumbBox;
                 bitmap = await Task.Run(() => ThumbnailCache.Screenshots.GetOrLoad(path, box.Width, box.Height));
             }
             catch
             {
-                // Битый/занятый файл — остаётся пустая плитка, как и раньше.
+                // Битый/занятый файл — остаётся пустая плитка.
             }
             finally
             {
-                item.IsLoading = false;
+                _shotLoadGate.Release();
             }
-            item.SetThumbnail(bitmap);
+
+            if (version == _shotsVersion)
+                item.SetThumbnail(bitmap, requireRealized: true);
+        }
+        finally
+        {
+            item.IsLoading = false;
+        }
+    }
+
+    /// <summary>
+    /// Прогревает только первые несколько миниатюр в кэш (видимые + следующая страница),
+    /// не декодируя жадно всю галерею из сотен скриншотов — остальное догружает
+    /// виртуализация через EnsureScreenshotThumbnail.
+    /// </summary>
+    private async Task LoadScreenshotThumbnailsAsync(int version)
+    {
+        var preload = Screenshots.Take(InitialShotPreloadCount).ToList();
+        foreach (var item in preload)
+        {
+            if (version != _shotsVersion) return; // ленту пересобрали — продолжит новый цикл
+            if (item.IsDisposed || item.IsLoading || item.Thumbnail is not null) continue;
+            await LoadSingleScreenshotThumbnailAsync(item, version, warmCacheOnly: true);
         }
     }
 
@@ -649,7 +690,7 @@ public partial class MainViewModel : ViewModelBase
         }
         catch
         {
-            try { Process.Start("explorer.exe", $"/select,\"{path}\""); } catch { }
+            try { OpenInExplorer(path, selectFile: true); } catch { }
         }
     }
 
@@ -658,15 +699,22 @@ public partial class MainViewModel : ViewModelBase
     private void DeleteScreenshot(string? path)
     {
         if (string.IsNullOrWhiteSpace(path)) return;
+        var screenshotsRoot = Path.Combine(PathHelper.BaseDirectory, "screenshots");
+        if (!PathHelper.IsPathInsideDirectory(path, screenshotsRoot))
+        {
+            AppLog.Warn($"Отклонён небезопасный путь удаления скриншота: {path}");
+            return;
+        }
+        var fullPath = Path.GetFullPath(path);
         try
         {
-            Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(path,
+            Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(fullPath,
                 Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
                 Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
         }
         catch
         {
-            try { File.Delete(path); } catch { }
+            try { if (File.Exists(fullPath)) File.Delete(fullPath); } catch { }
         }
         SyncScreenshots();
     }
@@ -946,13 +994,18 @@ public partial class MainViewModel : ViewModelBase
 
         // Фиксируем старт: статус Playing + запись в БД.
         _runningGameIds.Add(game.Id);
+        var statusChanged = false;
         if (game.Status == GameStatus.NotStarted)
+        {
             game.Status = GameStatus.Playing;
+            statusChanged = true;
+        }
 
         OnPropertyChanged(nameof(SelectedGame));
         NotifySelectedStats();
         UpdateRunningState();
-        await SaveGameAsync(game);
+        if (statusChanged)
+            await SaveStatusAsync(game.Id, game.Status);
 
         Process? process;
         try
@@ -992,9 +1045,10 @@ public partial class MainViewModel : ViewModelBase
 
     /// <summary>
     /// Живёт, пока процесс игры запущен. Накапливает наигранное время:
-    /// - время сна/гибернации ОС вычитается (SystemEvents.PowerModeChanged);
-    /// - раз в минуту пишет чекпоинт в БД — краш лаунчера теряет максимум минуту;
-    /// - при завершении процесса пишет финальное время и LastPlayed.
+    /// - время сна/гибернации/Modern Standby (S0ix) и переводы часов исключаются
+    ///   за счёт монотонного счётчика бодрствования HangWatchdog.AwakeMs;
+    /// - раз в минуту пишет чекпоинт в БД в фоне (ExecuteUpdateAsync) — краш лаунчера теряет максимум минуту;
+    /// - при завершении процесса пишет финальное время и LastPlayed, гарантированно освобождая Process.
     /// </summary>
     private async Task RunSessionAsync(Game game, Process process, bool attached = false,
         DateTime? countFrom = null)
@@ -1002,11 +1056,14 @@ public partial class MainViewModel : ViewModelBase
         // Сколько секунд после запуска exe ещё может оказаться пускателем.
         const int LauncherStubSeconds = 30;
 
-        // После перезапуска лаунчера считаем с момента, когда прежний экземпляр
-        // записал время (секунды передачи тоже засчитываются).
-        var startedAt = countFrom is { } from && from <= DateTime.Now ? from : DateTime.Now;
+        // После перезапуска лаунчера досчитываем секунды с момента последнего чекпоинта
+        // прежнего экземпляра; дальше считаем по монотонным «бодрствующим» часам.
+        var launchedAtLocal = DateTime.Now;
+        var initialCarrySeconds = countFrom is { } from && from <= launchedAtLocal
+            ? Math.Max(0, (int)(launchedAtLocal - from).TotalSeconds)
+            : 0;
+        var startAwakeMs = HangWatchdog.AwakeMs;
         var baseline = game.PlayTimeSeconds;
-        var tracker = new SuspendTracker();
 
         // Папка запущенного exe: пускатель и настоящая игра лежат в ней оба.
         string? launchDir = null;
@@ -1017,34 +1074,24 @@ public partial class MainViewModel : ViewModelBase
         }
         catch { /* путь не разобрали — пускатель искать не будем */ }
 
-        PowerModeChangedEventHandler? handler = null;
-        if (OperatingSystem.IsWindows())
-        {
-            handler = tracker.OnPowerModeChanged;
-            SystemEvents.PowerModeChanged += handler;
-        }
-        _runningProcesses[game.Id] = process;
-        ScreenshotService.Track(process.Id, game.Id, game.Title);
-        // После перезапуска оверлей обычно уже в игре — просто снова с ним говорим.
-        // Не нашли (перезапуск пришёлся на саму инъекцию) — внедряем заново:
-        // повторная загрузка той же DLL безвредна.
-        if (!attached || !OverlayService.Reattach(process.Id))
-            OverlayService.InjectAsync(process.Id); // инъекционный оверлей — best-effort
-
-        // Секунды «наиграно» без времени, проведённого системой в сне.
-        int Elapsed()
-        {
-            var now = DateTime.Now;
-            return Math.Max(0, (int)(now - startedAt - tracker.SuspendedSoFar(now)).TotalSeconds);
-        }
-
-        // Сторож зависаний ведёт свой учёт: если UI-поток повиснет, время запишет он.
-        // У подхваченной сессии сразу учитываем секунды, прошедшие с записи прежним экземпляром.
-        SessionRegistry.Begin(game.Id, game.Title, process, baseline + Elapsed());
-        AppLog.Info($"Игра «{game.Title}» (PID {process.Id}): {(attached ? "учёт подхвачен" : "запущена")}, в БД {baseline} с.");
+        // Секунды «наиграно» без времени сна ОС и без зависимости от системных часов.
+        int Elapsed() => initialCarrySeconds + (int)Math.Max(0, (HangWatchdog.AwakeMs - startAwakeMs) / 1000);
 
         try
         {
+            _runningProcesses[game.Id] = process;
+            ScreenshotService.Track(process.Id, game.Id, game.Title);
+            // После перезапуска оверлей обычно уже в игре — просто снова с ним говорим.
+            // Не нашли (перезапуск пришёлся на саму инъекцию) — внедряем заново:
+            // повторная загрузка той же DLL безвредна.
+            if (!attached || !OverlayService.Reattach(process.Id))
+                OverlayService.InjectAsync(process.Id); // инъекционный оверлей — best-effort
+
+            // Сторож зависаний ведёт свой учёт: если UI-поток повиснет, время запишет он.
+            // У подхваченной сессии сразу учитываем секунды, прошедшие с записи прежним экземпляром.
+            SessionRegistry.Begin(game.Id, game.Title, process, baseline + Elapsed());
+            AppLog.Info($"Игра «{game.Title}» (PID {process.Id}): {(attached ? "учёт подхвачен" : "запущена")}, в БД {baseline} с.");
+
             for (var hops = 0; ; hops++)
             {
                 var waitTask = process.WaitForExitAsync();
@@ -1053,24 +1100,26 @@ public partial class MainViewModel : ViewModelBase
                     await Task.WhenAny(waitTask, Task.Delay(TimeSpan.FromMinutes(1)));
                     if (waitTask.IsCompleted) break;
 
-                    game.PlayTimeSeconds = baseline + Elapsed();
+                    var checkpointSeconds = Math.Max(game.PlayTimeSeconds, baseline + Elapsed());
+                    game.PlayTimeSeconds = checkpointSeconds;
                     NotifySelectedStats();
                     try
                     {
-                        await SaveGameAsync(game);
-                        SessionRegistry.Checkpoint(game.Id, game.PlayTimeSeconds);
+                        if (await SavePlayTimeAsync(game.Id, checkpointSeconds))
+                            SessionRegistry.Checkpoint(game.Id, checkpointSeconds);
                     }
                     catch { /* чекпоинт не критичен — финальная запись важнее */ }
                 }
                 await waitTask;
 
                 // Пускатель: запущенный exe вышел почти сразу, а игра идёт в его
-                // дочернем процессе (Ren'Py до 7.4). Продолжаем сессию на нём.
+                // дочернем процессе (Ren'Py до 7.4 или внешний пускатель). Продолжаем сессию на нём.
                 if (attached || launchDir is null || hops >= 3 || Elapsed() > LauncherStubSeconds) break;
-                var child = ProcessTree.FindChild(process.Id, startedAt.AddSeconds(-10), launchDir);
+                var child = await ProcessTree.FindChildAsync(process.Id, launchedAtLocal.AddSeconds(-10), launchDir);
                 if (child is null) break;
 
-                var stubPid = process.Id;
+                var stubProcess = process;
+                var stubPid = stubProcess.Id;
                 process = child;
                 _runningProcesses[game.Id] = process;
                 ScreenshotService.Track(process.Id, game.Id, game.Title);
@@ -1078,23 +1127,30 @@ public partial class MainViewModel : ViewModelBase
                 OverlayService.Untrack(stubPid);
                 OverlayService.InjectAsync(process.Id);
                 SessionRegistry.Begin(game.Id, game.Title, process, baseline + Elapsed());
+                stubProcess.Dispose();
                 AppLog.Info($"Игра «{game.Title}»: запущенный exe (PID {stubPid}) оказался пускателем, игра идёт в процессе PID {process.Id}.");
             }
 
             // Финальный учёт.
-            game.PlayTimeSeconds = baseline + Elapsed();
-            game.LastPlayed = DateTime.Now;
-            await SaveGameAsync(game);
+            var finalSeconds = Math.Max(game.PlayTimeSeconds, baseline + Elapsed());
+            var playedAt = DateTime.Now;
+            game.PlayTimeSeconds = finalSeconds;
+            game.LastPlayed = playedAt;
+            await SavePlayTimeAsync(game.Id, finalSeconds, playedAt);
             AppLog.Info($"Игра «{game.Title}» закрыта: всего {game.PlayTimeSeconds} с.");
         }
         finally
         {
-            if (OperatingSystem.IsWindows() && handler is not null)
-                SystemEvents.PowerModeChanged -= handler;
+            var finalPid = 0;
+            try { finalPid = process.Id; } catch { /* процесс уже освобождён */ }
             SessionRegistry.End(game.Id);
             _runningProcesses.Remove(game.Id);
-            ScreenshotService.Untrack(process.Id);
-            OverlayService.Untrack(process.Id);
+            if (finalPid != 0)
+            {
+                ScreenshotService.Untrack(finalPid);
+                OverlayService.Untrack(finalPid);
+            }
+            process.Dispose();
             _runningGameIds.Remove(game.Id);
             UpdateRunningState();
             OnPropertyChanged(nameof(SelectedGame));
@@ -1140,8 +1196,9 @@ public partial class MainViewModel : ViewModelBase
             {
                 // Закрылась, пока лаунчер перезапускался: время уже записано прежним
                 // экземпляром, осталось отметить последний запуск.
-                game.LastPlayed = DateTime.Now;
-                try { await SaveGameAsync(game); }
+                var playedAt = DateTime.Now;
+                game.LastPlayed = playedAt;
+                try { await SaveLastPlayedAsync(game.Id, playedAt); }
                 catch { /* не критично */ }
                 continue;
             }
@@ -1189,19 +1246,57 @@ public partial class MainViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Принудительно завершает все запущенные игры (вместе с дочерними
-    /// процессами) и дожидается записи их наигранного времени в БД.
+    /// Завершает все запущенные игры (сначала мягко через CloseMainWindow, чтобы
+    /// Ren'Py успел сохранить persistent/сейвы, затем принудительно оставшиеся)
+    /// и дожидается записи их наигранного времени в БД с таймаутом.
     /// </summary>
     public async Task TerminateRunningGamesAsync()
     {
         var sessions = _runningSessions.Values.ToList();
-        foreach (var process in _runningProcesses.Values)
+        var processes = _runningProcesses.Values.ToList();
+
+        // 1. Мягкое закрытие окна (WM_CLOSE) с ожиданием до 2.8 с.
+        var gracefulWaits = new List<Task>(processes.Count);
+        foreach (var process in processes)
         {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            try
+            {
+                if (process.HasExited) continue;
+                if (process.CloseMainWindow())
+                    gracefulWaits.Add(process.WaitForExitAsync());
+            }
+            catch { /* процесс мог завершиться или уже быть освобождён */ }
+        }
+
+        if (gracefulWaits.Count > 0)
+        {
+            try
+            {
+                await Task.WhenAny(Task.WhenAll(gracefulWaits), Task.Delay(TimeSpan.FromMilliseconds(2800)));
+            }
+            catch { /* ошибки ожидания не мешают завершению */ }
+        }
+
+        // 2. Оставшиеся процессы завершаем принудительно вместе с деревом потомков.
+        foreach (var process in _runningProcesses.Values.ToList())
+        {
+            try
+            {
+                if (!process.HasExited)
+                    process.Kill(entireProcessTree: true);
+            }
             catch { /* процесс мог завершиться между проверкой и kill */ }
         }
-        try { await Task.WhenAll(sessions); }
-        catch { /* ошибки сессии не должны мешать выходу */ }
+
+        // 3. Ожидаем финализации сессий (записи времени в БД), не дольше 5 с.
+        if (sessions.Count > 0)
+        {
+            try
+            {
+                await Task.WhenAny(Task.WhenAll(sessions), Task.Delay(TimeSpan.FromSeconds(5)));
+            }
+            catch { /* ошибки сессии не должны мешать выходу */ }
+        }
     }
 
     /// <summary>
@@ -1229,6 +1324,11 @@ public partial class MainViewModel : ViewModelBase
                 error = $"renpy.exe не найден:\n{sdkAbsolute}\nПроверьте путь в настройках.";
                 return false;
             }
+            if (!sdkAbsolute.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                error = $"Путь к RenPy SDK должен указывать на исполняемый файл .exe:\n{sdkAbsolute}";
+                return false;
+            }
 
             var gameFolder = PathHelper.ToAbsolute(targetPath);
             if (string.IsNullOrWhiteSpace(gameFolder) || !Directory.Exists(gameFolder))
@@ -1240,10 +1340,10 @@ public partial class MainViewModel : ViewModelBase
             startInfo = new ProcessStartInfo
             {
                 FileName = sdkAbsolute,
-                Arguments = $"\"{gameFolder}\"",
                 WorkingDirectory = Path.GetDirectoryName(sdkAbsolute)!,
-                UseShellExecute = true
+                UseShellExecute = false
             };
+            startInfo.ArgumentList.Add(gameFolder.TrimEnd('\\', '/'));
             return true;
         }
 
@@ -1271,18 +1371,67 @@ public partial class MainViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Сохраняет скалярные поля игры через отслеживаемую сущность.
-    /// Update(detached) нельзя: EF пересоздал бы join-строки GameTags -> UNIQUE crash.
+    /// Атомарно сохраняет наигранное время (только в большую сторону) и при необходимости LastPlayed
+    /// в фоновом потоке без загрузки сущности и без блокировки UI-потока на fsync SQLite.
     /// </summary>
-    private static async Task SaveGameAsync(Game game)
+    private static Task<bool> SavePlayTimeAsync(int gameId, int newSeconds, DateTime? lastPlayed = null)
     {
-        // Идёт аварийный перезапуск: время игр уже пишет сторож — не перезаписываем его.
-        if (HangWatchdog.RecoveryInProgress) return;
-        using var db = new LauncherDbContext();
-        var tracked = await db.Games.FindAsync(game.Id);
-        if (tracked is null) return;
-        db.Entry(tracked).CurrentValues.SetValues(game);
-        await db.SaveChangesAsync();
+        return Task.Run(async () =>
+        {
+            // Идёт аварийный перезапуск: время игр уже пишет сторож — не перезаписываем его.
+            if (HangWatchdog.RecoveryInProgress) return false;
+            await using var db = new LauncherDbContext();
+            await db.Games
+                .Where(g => g.Id == gameId && g.PlayTimeSeconds < newSeconds)
+                .ExecuteUpdateAsync(s => s.SetProperty(g => g.PlayTimeSeconds, newSeconds));
+            if (lastPlayed is { } played)
+            {
+                await db.Games
+                    .Where(g => g.Id == gameId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(g => g.LastPlayed, played));
+            }
+            return true;
+        });
+    }
+
+    private static Task SaveLastPlayedAsync(int gameId, DateTime playedAt)
+    {
+        return Task.Run(async () =>
+        {
+            if (HangWatchdog.RecoveryInProgress) return;
+            await using var db = new LauncherDbContext();
+            await db.Games
+                .Where(g => g.Id == gameId)
+                .ExecuteUpdateAsync(s => s.SetProperty(g => g.LastPlayed, playedAt));
+        });
+    }
+
+    private static Task SaveStatusAsync(int gameId, GameStatus status)
+    {
+        return Task.Run(async () =>
+        {
+            if (HangWatchdog.RecoveryInProgress) return;
+            await using var db = new LauncherDbContext();
+            await db.Games
+                .Where(g => g.Id == gameId)
+                .ExecuteUpdateAsync(s => s.SetProperty(g => g.Status, status));
+        });
+    }
+
+    private static void OpenInExplorer(string path, bool selectFile = false)
+    {
+        var full = Path.GetFullPath(path);
+        var psi = new ProcessStartInfo("explorer.exe") { UseShellExecute = false };
+        if (selectFile)
+        {
+            psi.ArgumentList.Add("/select,");
+            psi.ArgumentList.Add(full);
+        }
+        else
+        {
+            psi.ArgumentList.Add(full);
+        }
+        using var _ = Process.Start(psi);
     }
 
     // ---------- Игры (CRUD) ----------
@@ -1300,7 +1449,7 @@ public partial class MainViewModel : ViewModelBase
                 var folder = PathHelper.ToAbsolute(game.GameFolderPath);
                 if (Directory.Exists(folder))
                 {
-                    Process.Start("explorer.exe", $"\"{folder}\"");
+                    OpenInExplorer(folder);
                 }
                 else
                 {
@@ -1313,17 +1462,17 @@ public partial class MainViewModel : ViewModelBase
             if (Directory.Exists(exe))
             {
                 // Основной путь — корневая папка: открываем её саму.
-                Process.Start("explorer.exe", $"\"{exe}\"");
+                OpenInExplorer(exe);
                 return;
             }
             var dir = Path.GetDirectoryName(exe);
             if (File.Exists(exe))
             {
-                Process.Start("explorer.exe", $"/select,\"{exe}\"");
+                OpenInExplorer(exe, selectFile: true);
             }
             else if (dir is not null && Directory.Exists(dir))
             {
-                Process.Start("explorer.exe", $"\"{dir}\"");
+                OpenInExplorer(dir);
             }
             else
             {
@@ -1513,6 +1662,7 @@ public partial class MainViewModel : ViewModelBase
 
         PathHelper.DeleteImageFile(game.CoverPath);
         PathHelper.DeleteImageFile(game.BackgroundPath);
+        PathHelper.DeleteImageFile(game.CardPath);
         CloseCompanion?.Invoke(game.Id);
         CompanionStore.Delete(game.Id);
 
@@ -1613,19 +1763,40 @@ public partial class MainViewModel : ViewModelBase
 
     /// <summary>
     /// Превращает чипы тегов диалога в связи Game-Tag: существующие теги
-    /// подхватываются из БД регистронезависимо, новые создаются.
+    /// подхватываются из БД одним пакетным запросом (с использованием индекса NOCASE),
+    /// новые создаются.
     /// </summary>
     private static void ApplyTagsToGame(LauncherDbContext db, AddEditGameViewModel vm, Game game)
     {
-        var resolved = new List<Tag>();
-        foreach (var name in vm.TagChips)
+        var wanted = vm.TagChips
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (wanted.Count == 0)
         {
-            var tag = db.Tags.Local.FirstOrDefault(t => t.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
-                      ?? db.Tags.FirstOrDefault(t => t.Name.ToLower() == name.ToLower());
-            if (tag is null)
+            game.Tags = new List<Tag>();
+            return;
+        }
+
+        var byName = new Dictionary<string, Tag>(StringComparer.OrdinalIgnoreCase);
+        foreach (var local in db.Tags.Local)
+            byName.TryAdd(local.Name, local);
+
+        var missing = wanted.Where(n => !byName.ContainsKey(n)).ToList();
+        if (missing.Count > 0)
+        {
+            foreach (var existing in db.Tags.Where(t => missing.Contains(t.Name)).ToList())
+                byName.TryAdd(existing.Name, existing);
+        }
+
+        var resolved = new List<Tag>(wanted.Count);
+        foreach (var name in wanted)
+        {
+            if (!byName.TryGetValue(name, out var tag))
             {
                 tag = new Tag { Name = name };
                 db.Tags.Add(tag);
+                byName[name] = tag;
             }
             resolved.Add(tag);
         }
@@ -1716,9 +1887,10 @@ public partial class MainViewModel : ViewModelBase
     {
         using var db = new LauncherDbContext();
         _allGames.AddRange(db.Games
+            .AsNoTracking()
+            .AsSplitQuery()
             .Include(g => g.Tags)
             .Include(g => g.LaunchTargets)
-            .AsNoTracking()
             .ToList());
         foreach (var game in _allGames)
             game.RefreshInstalled();
@@ -1817,34 +1989,6 @@ public partial class MainViewModel : ViewModelBase
             return false;
         return string.IsNullOrWhiteSpace(SearchText)
             || game.Title.Contains(SearchText, StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>
-    /// Накапливает время, проведённое ОС в сне/гибернации, чтобы вычесть
-    /// его из наигранного времени. Подписывается на SystemEvents.PowerModeChanged.
-    /// </summary>
-    private sealed class SuspendTracker
-    {
-        private DateTime? _suspendStart;
-
-        /// <summary>Полностью завершённые интервалы сна.</summary>
-        public TimeSpan Suspended { get; private set; }
-
-        /// <summary>Все интервалы сна, включая текущий незавершённый.</summary>
-        public TimeSpan SuspendedSoFar(DateTime now) =>
-            Suspended + (_suspendStart is { } s ? now - s : TimeSpan.Zero);
-
-        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-        public void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
-        {
-            if (e.Mode == PowerModes.Suspend)
-                _suspendStart = DateTime.Now;
-            else if (e.Mode == PowerModes.Resume && _suspendStart is { } s)
-            {
-                Suspended += DateTime.Now - s;
-                _suspendStart = null;
-            }
-        }
     }
 }
 

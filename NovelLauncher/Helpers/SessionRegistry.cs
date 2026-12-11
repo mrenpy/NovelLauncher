@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 
 namespace NovelLauncher.Helpers;
@@ -123,19 +124,27 @@ public static class SessionRegistry
     // ---- Запись в БД: отдельный поток, созданный заранее (в аварии новые потоки
     //      не создаём — их старт может упереться в блокировку загрузчика). ----
 
+    private sealed class PersistWork(IReadOnlyCollection<Session> sessions, int timeoutSec)
+    {
+        public IReadOnlyCollection<Session> Sessions { get; } = sessions;
+        public int TimeoutSec { get; } = timeoutSec;
+        public TaskCompletionSource<bool> Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
     private static Thread? _worker;
+    private static readonly object WorkLock = new();
     private static readonly AutoResetEvent WorkReady = new(false);
-    private static readonly ManualResetEventSlim WorkDone = new(true);
-    private static IReadOnlyCollection<Session>? _work;
-    private static int _workTimeoutSec;
-    private static bool _workOk;
+    private static PersistWork? _activeWork;
 
     /// <summary>Создать поток записи — из HangWatchdog.Start.</summary>
     public static void StartWorker()
     {
-        if (_worker is not null) return;
-        _worker = new Thread(WorkerLoop) { IsBackground = true, Name = "NL.PersistPlaytime" };
-        _worker.Start();
+        lock (WorkLock)
+        {
+            if (_worker is not null) return;
+            _worker = new Thread(WorkerLoop) { IsBackground = true, Name = "NL.PersistPlaytime" };
+            _worker.Start();
+        }
     }
 
     private static void WorkerLoop()
@@ -143,18 +152,24 @@ public static class SessionRegistry
         while (true)
         {
             WorkReady.WaitOne();
-            var sessions = _work;
+            PersistWork? work;
+            lock (WorkLock) work = _activeWork;
+            if (work is null) continue;
+
             var ok = false;
             try
             {
-                if (sessions is not null) ok = PersistNow(sessions, _workTimeoutSec);
+                ok = PersistNow(work.Sessions, work.TimeoutSec);
             }
             catch (Exception ex)
             {
                 AppLog.Warn("Сторож: не удалось записать время игр в базу", ex);
             }
-            _workOk = ok;
-            WorkDone.Set();
+            finally
+            {
+                lock (WorkLock) _activeWork = null;
+                work.Done.TrySetResult(ok);
+            }
         }
     }
 
@@ -166,13 +181,15 @@ public static class SessionRegistry
     public static bool Persist(IReadOnlyCollection<Session> sessions, int timeoutMs = 4000)
     {
         if (sessions.Count == 0) return true;
-        if (_worker is null) return false;
-        if (!WorkDone.IsSet) return false; // прошлая запись ещё висит — не копим
-        WorkDone.Reset();
-        _work = sessions;
-        _workTimeoutSec = Math.Max(1, timeoutMs / 1000 - 1);
-        WorkReady.Set();
-        return WorkDone.Wait(timeoutMs) && _workOk;
+        PersistWork work;
+        lock (WorkLock)
+        {
+            if (_worker is null || _activeWork is not null) return false; // прошлая запись ещё висит — не копим
+            work = new PersistWork(sessions, Math.Max(1, timeoutMs / 1000 - 1));
+            _activeWork = work;
+            WorkReady.Set();
+        }
+        return work.Done.Task.Wait(timeoutMs) && work.Done.Task.Result;
     }
 
     private static bool PersistNow(IReadOnlyCollection<Session> sessions, int busyTimeoutSec)

@@ -11,6 +11,7 @@ namespace NovelLauncher.Views;
 public partial class AddEditGameWindow : Window
 {
     private readonly WindowNotificationManager _notifications;
+    private AddEditGameViewModel? _vm;
 
     public AddEditGameWindow()
     {
@@ -32,14 +33,20 @@ public partial class AddEditGameWindow : Window
 
     private void OnDataContextChanged(object? sender, EventArgs e)
     {
-        if (DataContext is not AddEditGameViewModel vm) return;
+        if (_vm is not null)
+            _vm.CloseRequested -= OnCloseRequested;
+
+        _vm = DataContext as AddEditGameViewModel;
+        if (_vm is null) return;
 
         // Окно владеет IStorageProvider — передаём его во ViewModel для file/folder picker'ов.
-        vm.StorageProvider ??= StorageProvider;
-        vm.AskUrlAsync = ShowUrlInputAsync;
-        vm.ShowError = ShowError;
-        vm.CloseRequested += (_, result) => Close(result);
+        _vm.StorageProvider ??= StorageProvider;
+        _vm.AskUrlAsync = ShowUrlInputAsync;
+        _vm.ShowError = ShowError;
+        _vm.CloseRequested += OnCloseRequested;
     }
+
+    private void OnCloseRequested(object? sender, bool result) => Close(result);
 
     private async Task<string?> ShowUrlInputAsync()
     {
@@ -55,5 +62,16 @@ public partial class AddEditGameWindow : Window
     {
         _notifications.Show(new Notification(
             "Ошибка", message, NotificationType.Error, TimeSpan.FromSeconds(6)));
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        if (_vm is not null)
+        {
+            _vm.CloseRequested -= OnCloseRequested;
+            _vm.CleanupTempDownloads();
+            _vm = null;
+        }
+        base.OnClosed(e);
     }
 }

@@ -337,13 +337,20 @@ public static class HangWatchdog
         if (shuttingDown) return;
         if (Volatile.Read(ref _externalCalls) > 0 && now - _externalSince < ExternalCallMaxMs) return;
 
+#if DEBUG
         // Последнее перед перезапуском: где стоит (или крутится) виновный поток.
         var probed = e.ProbeThreadId != 0 ? e.ProbeThreadId : _uiThreadId;
         var probe = ThreadProbe.Run(probed);
+        var probeSuffix = probe is not null
+            ? $" Замер потока #{probed}{(probed == _uiThreadId ? " «UI»" : string.Empty)}: {probe}."
+            : string.Empty;
+#else
+        var probeSuffix = string.Empty;
+#endif
         Recover("ui-hang", uiAlive: false, gpuRelated: e.GpuRelated,
             details: $"Интерфейс не отвечает {late / 1000} с (окно не ответило {recentFailures} раз за 15 с). " +
                      (e.Report is not null ? "Снимок на 10-й секунде: " + e.Report : string.Empty) +
-                     (probe is not null ? $" Замер потока #{probed}{(probed == _uiThreadId ? " «UI»" : string.Empty)}: {probe}." : string.Empty));
+                     probeSuffix);
     }
 
     // ------------------------------------------------------------------ зацикленная отрисовка
@@ -420,7 +427,9 @@ public static class HangWatchdog
                 .Append(ProbeWindow() ? ", окно отвечает на сообщения" : ", окно не отвечает на сообщения");
             if (now - _lastGapAt < 10 * 60_000) details.Append($", после паузы/сна прошло {(now - _lastGapAt) / 1000} с");
             details.Append('.');
+#if DEBUG
             if (ThreadProbe.Run(t.Id) is { } probe) details.Append(" Замер потока: ").Append(probe).Append('.');
+#endif
 
             Recover("render-spin", uiAlive, gpuRelated: true, details.ToString());
             return true;

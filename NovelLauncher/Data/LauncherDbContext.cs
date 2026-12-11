@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using NovelLauncher.Helpers;
 using NovelLauncher.Models;
@@ -29,7 +30,12 @@ public class LauncherDbContext : DbContext
     {
         if (!optionsBuilder.IsConfigured)
         {
-            optionsBuilder.UseSqlite($"Data Source={DatabasePath}");
+            var connectionString = new SqliteConnectionStringBuilder
+            {
+                DataSource = DatabasePath,
+                DefaultTimeout = 5,
+            }.ToString();
+            optionsBuilder.UseSqlite(connectionString);
         }
     }
 
@@ -101,6 +107,12 @@ public class LauncherDbContext : DbContext
                     FOREIGN KEY ("GameId") REFERENCES "Games"("Id") ON DELETE CASCADE
             );
             """);
+        db.Database.ExecuteSqlRaw("""
+            CREATE INDEX IF NOT EXISTS "IX_LaunchTargets_GameId" ON "LaunchTargets" ("GameId");
+            """);
+
+        // WAL-режим: чтение и запись не блокируют друг друга при минутных чекпоинтах.
+        db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
     }
 
     /// <summary>Добавляет колонку в таблицу, если её ещё нет.</summary>

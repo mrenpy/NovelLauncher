@@ -1,3 +1,4 @@
+#if DEBUG
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -7,6 +8,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+#endif
 
 namespace NovelLauncher.Helpers;
 
@@ -30,6 +32,7 @@ namespace NovelLauncher.Helpers;
 /// </summary>
 public static class ThreadProbe
 {
+#if DEBUG
     private const string Key = "--probe-thread=";
     private const int Samples = 50;
     private const int IntervalMs = 20;
@@ -388,4 +391,11 @@ public static class ThreadProbe
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr VirtualQueryEx(IntPtr process, IntPtr address, out MemoryBasicInformation info, IntPtr length);
+#else
+    /// <summary>В Release-сборках диагностика приостановки потоков отключена.</summary>
+    public static int? TryRunAsHelper(string[] args) => null;
+
+    /// <summary>В Release-сборках диагностика приостановки потоков отключена.</summary>
+    public static string? Run(int threadId, int timeoutMs = 8000) => null;
+#endif
 }

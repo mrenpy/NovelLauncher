@@ -46,6 +46,9 @@ public static partial class GuideDocument
     /// <summary>Больше этого из текстового файла не читаем (слабый ноутбук).</summary>
     private const int MaxTextBytes = 4 * 1024 * 1024;
 
+    /// <summary>Таймаут регулярных выражений (защита от ReDoS на аномальных файлах).</summary>
+    private const int RegexTimeoutMs = 1500;
+
     private static readonly HashSet<string> TextExtensions = new(StringComparer.OrdinalIgnoreCase)
         { ".txt", ".md", ".markdown", ".log", ".nfo", ".csv", ".htm", ".html", "" };
 
@@ -155,22 +158,29 @@ public static partial class GuideDocument
         var ext = Path.GetExtension(path);
         List<GuideLine> lines;
         bool truncated;
-        if (ext.Equals(".docx", StringComparison.OrdinalIgnoreCase))
+        try
         {
-            lines = LoadDocx(path, out truncated);
-            if (lines.Count == 0) throw new GuideReadException("В этом документе нет текста.");
+            if (ext.Equals(".docx", StringComparison.OrdinalIgnoreCase))
+            {
+                lines = LoadDocx(path, out truncated);
+                if (lines.Count == 0) throw new GuideReadException("В этом документе нет текста.");
+            }
+            else if (ext.Equals(".pdf", StringComparison.OrdinalIgnoreCase))
+            {
+                lines = LoadPdf(path, cancel, out truncated);
+            }
+            else
+            {
+                var text = ReadText(path, out truncated);
+                if (ext.Equals(".htm", StringComparison.OrdinalIgnoreCase)
+                    || ext.Equals(".html", StringComparison.OrdinalIgnoreCase))
+                    text = HtmlToText(text);
+                lines = Parse(text);
+            }
         }
-        else if (ext.Equals(".pdf", StringComparison.OrdinalIgnoreCase))
+        catch (RegexMatchTimeoutException ex)
         {
-            lines = LoadPdf(path, cancel, out truncated);
-        }
-        else
-        {
-            var text = ReadText(path, out truncated);
-            if (ext.Equals(".htm", StringComparison.OrdinalIgnoreCase)
-                || ext.Equals(".html", StringComparison.OrdinalIgnoreCase))
-                text = HtmlToText(text);
-            lines = Parse(text);
+            throw new GuideReadException("Файл слишком сложный для разбора — откройте его во внешней программе.", ex);
         }
 
         if (truncated)
@@ -254,22 +264,22 @@ public static partial class GuideDocument
 
     // ---- разбор
 
-    [GeneratedRegex(@"https?://[^\s<>""'\)\]]+", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"https?://[^\s<>""'\)\]]+", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex UrlRegex();
 
-    [GeneratedRegex(@"!?\[([^\]\r\n]*)\]\(([^)\s]+)(?:\s+""[^""]*"")?\)")]
+    [GeneratedRegex(@"!?\[([^\]\r\n]*)\]\(([^)\s]+)(?:\s+""[^""]*"")?\)", RegexOptions.None, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex MdLinkRegex();
 
-    [GeneratedRegex(@"^(#{1,6})\s+(.*?)\s*#*\s*$")]
+    [GeneratedRegex(@"^(#{1,6})\s+(.*?)\s*#*\s*$", RegexOptions.None, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex HeadingRegex();
 
-    [GeneratedRegex(@"^\s*([-=*_~])(\s*\1){2,}\s*$")]
+    [GeneratedRegex(@"^\s*([-=*_~])(\s*\1){2,}\s*$", RegexOptions.None, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex RuleRegex();
 
-    [GeneratedRegex(@"^(\s*)[-*+•]\s+(.*)$")]
+    [GeneratedRegex(@"^(\s*)[-*+•]\s+(.*)$", RegexOptions.None, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex BulletRegex();
 
-    [GeneratedRegex(@"(\*\*|__|`)(.+?)\1")]
+    [GeneratedRegex(@"(\*\*|__|`)(.+?)\1", RegexOptions.None, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex EmphasisRegex();
 
     internal static List<GuideLine> Parse(string text)
@@ -367,34 +377,34 @@ public static partial class GuideDocument
 
     // ---- HTML → текст
 
-    [GeneratedRegex(@"<(script|style|head|noscript)\b.*?</\1\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    [GeneratedRegex(@"<(script|style|head|noscript)\b.*?</\1\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex HtmlDropRegex();
 
-    [GeneratedRegex(@"<!--.*?-->", RegexOptions.Singleline)]
+    [GeneratedRegex(@"<!--.*?-->", RegexOptions.Singleline, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex HtmlCommentRegex();
 
-    [GeneratedRegex(@"<a\b[^>]*?href\s*=\s*[""']?([^""'\s>]+)[""']?[^>]*>(.*?)</a\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    [GeneratedRegex(@"<a\b[^>]*?href\s*=\s*[""']?([^""'\s>]+)[""']?[^>]*>(.*?)</a\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex HtmlLinkRegex();
 
-    [GeneratedRegex(@"<h([1-6])\b[^>]*>", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"<h([1-6])\b[^>]*>", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex HtmlHeadingRegex();
 
-    [GeneratedRegex(@"<li\b[^>]*>", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"<li\b[^>]*>", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex HtmlItemRegex();
 
-    [GeneratedRegex(@"<hr\b[^>]*>", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"<hr\b[^>]*>", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex HtmlRuleRegex();
 
-    [GeneratedRegex(@"<br\b[^>]*>|</(p|div|li|tr|h[1-6]|ul|ol|table|blockquote|pre|section|article|dd|dt)\s*>", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"<br\b[^>]*>|</(p|div|li|tr|h[1-6]|ul|ol|table|blockquote|pre|section|article|dd|dt)\s*>", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex HtmlBreakRegex();
 
-    [GeneratedRegex(@"<(p|div|tr|ul|ol|table|blockquote|pre|section|article)\b[^>]*>", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"<(p|div|tr|ul|ol|table|blockquote|pre|section|article)\b[^>]*>", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex HtmlOpenBlockRegex();
 
-    [GeneratedRegex(@"<[^>]+>")]
+    [GeneratedRegex(@"<[^>]+>", RegexOptions.None, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex HtmlTagRegex();
 
-    [GeneratedRegex(@"[ \t\xA0]+")]
+    [GeneratedRegex(@"[ \t\xA0]+", RegexOptions.None, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex SpacesRegex();
 
     /// <summary>Страница, сохранённая из браузера, превращается в читаемый текст.</summary>

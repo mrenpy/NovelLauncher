@@ -4,8 +4,10 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
 
 namespace NovelLauncher.Helpers;
 
@@ -187,8 +189,8 @@ public static class OverlayService
             if (!p.WaitForExit(16000) || p.ExitCode != 0) return;
 
             _active[pid] = 1;
-            // Свежий оверлей и так слушает Shift+Tab — сообщаем только свои клавиши.
-            if (HotKeys.Menu != HotKey.DefaultMenu) SendKeys(pid, 8);
+            // Сообщаем клавиши меню (и заодно знакомим DLL с PID лаунчера через pipe).
+            SendKeys(pid, 8);
         }
         catch { /* инъекция — best-effort */ }
     }
@@ -211,6 +213,12 @@ public static class OverlayService
                     AppLog.Info($"Оверлей игры (PID {pid}) не принял клавиши меню {key}: {reply ?? "нет ответа"}.");
                 return;
             }
+            catch (UnauthorizedAccessException ex)
+            {
+                AppLog.Warn($"Оверлей игры (PID {pid}): отклонено подключение к чужому pipe.", ex);
+                _active.TryRemove(pid, out _);
+                return;
+            }
             catch
             {
                 Thread.Sleep(300);   // pipe ещё не создан или занят другим обменом
@@ -229,9 +237,12 @@ public static class OverlayService
         {
             lock (PipeLock)
             {
+                // InOut гарантирует FILE_READ_ATTRIBUTES для GetNamedPipeServerProcessId.
                 using var pipe = new NamedPipeClientStream(
-                    ".", $"NL.OVL.{pid}", PipeDirection.Out);
+                    ".", $"NL.OVL.{pid}", PipeDirection.InOut,
+                    PipeOptions.CurrentUserOnly, TokenImpersonationLevel.None);
                 pipe.Connect(400);
+                VerifyServerPid(pipe, pid);
                 var data = "SHOW"u8.ToArray();
                 pipe.Write(data, 0, data.Length);
                 pipe.Flush();
@@ -243,27 +254,6 @@ public static class OverlayService
             // Pipe мёртв (игра крашнулась, DLL выгрузилась) — не повторяем.
             _active.TryRemove(pid, out _);
             return false;
-        }
-    }
-
-    /// <summary>
-    /// CHEAT: выполняет Python-код в главном потоке Ren'Py (DLL передаёт код
-    /// агенту nl_agent.py, тот выполняет его на тике config.periodic_callbacks;
-    /// ждёт до 3 с). Ответ "OK", "OK текст" (если код задал nl_text) / "ERR:n"
-    /// (n — PYRC_* из overlay.cpp) / null (нет оверлея либо pipe мёртв).
-    /// </summary>
-    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    public static string? Cheat(int pid, string pythonCode)
-    {
-        if (!OperatingSystem.IsWindows() || !_active.ContainsKey(pid)) return null;
-        try
-        {
-            return Exchange(pid, "CHEAT " + pythonCode, 500, 5000, 20000);
-        }
-        catch
-        {
-            _active.TryRemove(pid, out _);
-            return null;
         }
     }
 
@@ -310,8 +300,11 @@ public static class OverlayService
         lock (PipeLock)
         {
             using var pipe = new NamedPipeClientStream(
-                ".", $"NL.OVL.{pid}", PipeDirection.InOut, PipeOptions.Asynchronous);
+                ".", $"NL.OVL.{pid}", PipeDirection.InOut,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
+                TokenImpersonationLevel.None);
             pipe.Connect(connectMs);
+            VerifyServerPid(pipe, pid);
             var msg = System.Text.Encoding.UTF8.GetBytes(command);
             pipe.Write(msg, 0, msg.Length);
             pipe.Flush();
@@ -364,6 +357,22 @@ public static class OverlayService
         }
         catch { return false; }
     }
+
+    /// <summary>Проверяет, что сервер pipe — именно ожидаемый процесс игры (защита от Pipe Squatting).</summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void VerifyServerPid(NamedPipeClientStream pipe, int expectedPid)
+    {
+        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var serverPid)
+            || serverPid != (uint)expectedPid)
+        {
+            throw new UnauthorizedAccessException(
+                $"Pipe server PID mismatch: expected {expectedPid}, actual {serverPid}.");
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint serverProcessId);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool IsWow64Process(IntPtr hProcess, out bool wow64Process);

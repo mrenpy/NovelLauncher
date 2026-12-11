@@ -3,8 +3,8 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Linq;
-using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -212,8 +212,8 @@ public partial class CompanionViewModel
             return;
         }
         var json = IsNumber(query)
-            ? "{\"op\":\"new\",\"value\":" + JsonSerializer.Serialize(query) + "}"
-            : "{\"op\":\"name\",\"q\":" + JsonSerializer.Serialize(query) + "}";
+            ? JsonSerializer.Serialize(new { op = "new", value = query })
+            : JsonSerializer.Serialize(new { op = "name", q = query });
         await ScanAsync(json);
     }
 
@@ -226,7 +226,11 @@ public partial class CompanionViewModel
     private async Task RefineVars(string? cmp)
     {
         if (string.IsNullOrEmpty(cmp)) return;
-        var json = "{\"op\":\"next\",\"cmp\":" + JsonSerializer.Serialize(cmp);
+        var payload = new JsonObject
+        {
+            ["op"] = "next",
+            ["cmp"] = cmp,
+        };
         if (cmp == "eq")
         {
             var query = VarQuery.Trim();
@@ -235,9 +239,9 @@ public partial class CompanionViewModel
                 VarStatus = "Введите в поле число, которое значение показывает сейчас, и нажмите «Равно» ещё раз.";
                 return;
             }
-            json += ",\"value\":" + JsonSerializer.Serialize(query);
+            payload["value"] = query;
         }
-        await ScanAsync(json + "}");
+        await ScanAsync(payload.ToJsonString());
     }
 
     private static bool IsNumber(string text) =>
@@ -305,8 +309,8 @@ public partial class CompanionViewModel
 
     private async Task LoadVarPageAsync(int pid, int from, bool replace)
     {
-        var (code, text) = await AskAsync(pid, "vars {\"op\":\"list\",\"from\":" +
-                                               from.ToString(CultureInfo.InvariantCulture) + "}");
+        var cmd = "vars " + JsonSerializer.Serialize(new { op = "list", from });
+        var (code, text) = await AskAsync(pid, cmd);
         if (code < 0 || _closed)
         {
             if (code < 0) VarStatus = "Игра не ответила. Попробуйте ещё раз.";
@@ -392,8 +396,18 @@ public partial class CompanionViewModel
             return;
         }
 
-        var (code, text) = await AskAsync(pid, "vars {\"op\":\"set\",\"key\":" + row.Key +
-                                               ",\"value\":" + JsonSerializer.Serialize(value) + "}");
+        if (!TryParseKeyArray(row.Key, out var keyNode))
+        {
+            row.Error = "Некорректный путь переменной.";
+            return;
+        }
+        var payload = new JsonObject
+        {
+            ["op"] = "set",
+            ["key"] = keyNode,
+            ["value"] = value,
+        };
+        var (code, text) = await AskAsync(pid, "vars " + payload.ToJsonString());
         if (_closed) return;
         if (code < 0)
         {
@@ -458,6 +472,26 @@ public partial class CompanionViewModel
         _state.Favorites = Favorites.Select(f => new VarFavorite { Path = f.Path, Key = f.Key }).ToList();
     }
 
+    /// <summary>Разбирает сохранённый JSON-путь переменной; принимает только корректный массив.</summary>
+    private static bool TryParseKeyArray(string? rawKey, out JsonArray? keyArray)
+    {
+        keyArray = null;
+        if (string.IsNullOrWhiteSpace(rawKey)) return false;
+        try
+        {
+            if (JsonNode.Parse(rawKey) is JsonArray arr && arr.Count >= 2)
+            {
+                keyArray = arr;
+                return true;
+            }
+        }
+        catch (JsonException)
+        {
+            // Повреждённый ключ в state.json — игнорируем.
+        }
+        return false;
+    }
+
     /// <summary>Свежие значения избранного (пока открыта вкладка — раз в две секунды).</summary>
     private async Task RefreshFavoritesAsync(int pid)
     {
@@ -465,16 +499,31 @@ public partial class CompanionViewModel
         if (Favorites.Count == 0) return;
 
         var rows = Favorites.ToList();
-        var sb = new StringBuilder("vars {\"op\":\"get\",\"keys\":[");
-        for (var i = 0; i < rows.Count; i++)
+        var keys = new JsonArray();
+        var validRows = new List<VarRow>(rows.Count);
+        foreach (var row in rows)
         {
-            if (i > 0) sb.Append(',');
-            sb.Append(rows[i].Key);
+            if (TryParseKeyArray(row.Key, out var keyArray))
+            {
+                keys.Add(keyArray);
+                validRows.Add(row);
+            }
+            else
+            {
+                row.MarkMissing();
+            }
         }
-        sb.Append("]}");
-        if (sb.Length > 30000) return; // не помещается в одну команду агенту
+        if (validRows.Count == 0) return;
 
-        var (code, text) = await AskAsync(pid, sb.ToString());
+        var payload = new JsonObject
+        {
+            ["op"] = "get",
+            ["keys"] = keys,
+        };
+        var cmd = "vars " + payload.ToJsonString();
+        if (cmd.Length > 30000) return; // не помещается в одну команду агенту
+
+        var (code, text) = await AskAsync(pid, cmd);
         if (code < 0 || _closed) return;
         try
         {
@@ -484,8 +533,8 @@ public partial class CompanionViewModel
             var i = 0;
             foreach (var item in items.EnumerateArray())
             {
-                if (i >= rows.Count) break;
-                var row = rows[i++];
+                if (i >= validRows.Count) break;
+                var row = validRows[i++];
                 if (item.ValueKind == JsonValueKind.Object) row.Accept(Str(item, "t"), Str(item, "v"));
                 else row.MarkMissing();
             }
@@ -523,8 +572,8 @@ public partial class CompanionViewModel
     private async Task UndoJournal(JournalRow? entry)
     {
         if (entry is null || ReadyPid() is not { } pid) return;
-        var (code, text) = await AskAsync(pid, "vars {\"op\":\"undo\",\"i\":" +
-                                               entry.Index.ToString(CultureInfo.InvariantCulture) + "}");
+        var cmd = "vars " + JsonSerializer.Serialize(new { op = "undo", i = entry.Index });
+        var (code, text) = await AskAsync(pid, cmd);
         if (_closed) return;
         var ok = false;
         if (code >= 0)

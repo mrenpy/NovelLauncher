@@ -856,15 +856,17 @@
                                 <ScrollViewer Name="ShotsScroll"
                                               HorizontalScrollBarVisibility="Hidden"
                                               VerticalScrollBarVisibility="Disabled">
-                                    <ItemsControl ItemsSource="{Binding Screenshots}">
+                                    <ItemsControl Name="ShotsList"
+                                                  ItemsSource="{Binding Screenshots}"
+                                                  Height="116">
                                         <ItemsControl.ItemsPanel>
                                             <ItemsPanelTemplate>
-                                                <StackPanel Orientation="Horizontal" Spacing="10" />
+                                                <VirtualizingStackPanel Orientation="Horizontal" />
                                             </ItemsPanelTemplate>
                                         </ItemsControl.ItemsPanel>
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate x:DataType="vm:ScreenshotItem">
-                                                <Grid Classes="shot">
+                                                <Grid Classes="shot" Margin="0,0,10,0">
                                                     <Button Classes="ghost" Padding="0"
                                                             ToolTip.Tip="Открыть скриншот"
                                                             Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).OpenScreenshotCommand}"

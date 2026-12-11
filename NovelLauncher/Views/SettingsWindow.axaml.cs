@@ -72,11 +72,29 @@ public partial class SettingsWindow : Window
             WindowDrag.Begin(this, grip, e);
     }
 
+    private SettingsViewModel? _vm;
+
     private void OnDataContextChanged(object? sender, System.EventArgs e)
     {
-        if (DataContext is not SettingsViewModel vm) return;
+        if (_vm is not null)
+            _vm.CloseRequested -= OnCloseRequested;
 
-        vm.StorageProvider ??= StorageProvider;
-        vm.CloseRequested += (_, result) => Close(result);
+        _vm = DataContext as SettingsViewModel;
+        if (_vm is null) return;
+
+        _vm.StorageProvider ??= StorageProvider;
+        _vm.CloseRequested += OnCloseRequested;
+    }
+
+    private void OnCloseRequested(object? sender, bool result) => Close(result);
+
+    protected override void OnClosed(System.EventArgs e)
+    {
+        if (_vm is not null)
+        {
+            _vm.CloseRequested -= OnCloseRequested;
+            _vm = null;
+        }
+        base.OnClosed(e);
     }
 }

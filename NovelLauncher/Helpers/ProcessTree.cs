@@ -1,6 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace NovelLauncher.Helpers;
 
@@ -13,7 +17,34 @@ namespace NovelLauncher.Helpers;
 public static class ProcessTree
 {
     /// <summary>
-    /// Живой процесс, запущенный процессом <paramref name="parentPid"/>, чей exe
+    /// Несколько попыток найти живой игровой процесс после выхода лаунчера-прокладки:
+    /// сначала проверяются прямые и вложенные потомки <paramref name="parentPid"/>,
+    /// затем любые новые процессы внутри <paramref name="underDirectory"/>, запущенные
+    /// не раньше <paramref name="notBefore"/> (на случай запуска через оболочку/прокладку).
+    /// </summary>
+    public static async Task<Process?> FindChildAsync(
+        int parentPid,
+        DateTime notBefore,
+        string underDirectory,
+        int attempts = 3,
+        int delayMs = 250,
+        CancellationToken cancellationToken = default)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrEmpty(underDirectory)) return null;
+        var tries = Math.Max(1, attempts);
+        for (var i = 0; i < tries; i++)
+        {
+            var found = FindChild(parentPid, notBefore, underDirectory);
+            if (found is not null) return found;
+            if (i + 1 < tries)
+                await Task.Delay(delayMs, cancellationToken);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Живой процесс, запущенный процессом <paramref name="parentPid"/> (или другой
+    /// процесс, стартовавший не раньше <paramref name="notBefore"/>), чей exe
     /// лежит внутри папки <paramref name="underDirectory"/>.
     /// <paramref name="notBefore"/> защищает от повторно выданного PID:
     /// потомок не может быть старше родителя. Проверка папки — от случайных
@@ -23,32 +54,63 @@ public static class ProcessTree
     public static Process? FindChild(int parentPid, DateTime notBefore, string underDirectory)
     {
         if (!OperatingSystem.IsWindows() || string.IsNullOrEmpty(underDirectory)) return null;
-        var root = underDirectory.TrimEnd('\\', '/') + "\\";
 
+        string root;
+        try
+        {
+            root = Path.GetFullPath(underDirectory).TrimEnd('\\', '/') + "\\";
+        }
+        catch
+        {
+            return null;
+        }
+
+        var entries = SnapshotProcesses();
+        if (entries.Count == 0) return null;
+
+        var selfPid = (uint)Environment.ProcessId;
+        var stubPid = (uint)parentPid;
+        var checkedPids = new HashSet<uint> { 0, selfPid, stubPid };
+
+        // 1. Сначала ищем прямых и транзитивных потомков лаунчера-прокладки (BFS).
+        var queue = new Queue<uint>();
+        queue.Enqueue(stubPid);
+        while (queue.Count > 0)
+        {
+            var currentParent = queue.Dequeue();
+            foreach (var (pid, ppid) in entries)
+            {
+                if (ppid != currentParent || !checkedPids.Add(pid)) continue;
+                var match = TryMatchProcess(pid, notBefore, root);
+                if (match is not null) return match;
+                queue.Enqueue(pid);
+            }
+        }
+
+        // 2. Запасной проход: любой свежий процесс из папки игры (если пускатель запустил его
+        //    через ShellExecute/COM и родительский PID перешёл к explorer/svchost).
+        foreach (var (pid, _) in entries)
+        {
+            if (!checkedPids.Add(pid)) continue;
+            var match = TryMatchProcess(pid, notBefore, root);
+            if (match is not null) return match;
+        }
+
+        return null;
+    }
+
+    private static List<(uint Pid, uint ParentPid)> SnapshotProcesses()
+    {
+        var list = new List<(uint, uint)>();
         var snapshot = CreateToolhelp32Snapshot(SnapProcess, 0);
-        if (snapshot == IntPtr.Zero || snapshot == InvalidHandle) return null;
+        if (snapshot == IntPtr.Zero || snapshot == InvalidHandle) return list;
         try
         {
             var entry = new ProcessEntry32 { Size = (uint)Marshal.SizeOf<ProcessEntry32>() };
-            if (!Process32FirstW(snapshot, ref entry)) return null;
+            if (!Process32FirstW(snapshot, ref entry)) return list;
             do
             {
-                if (entry.ParentProcessId != (uint)parentPid || entry.ProcessId == 0) continue;
-
-                Process? child = null;
-                try
-                {
-                    child = Process.GetProcessById((int)entry.ProcessId);
-                    if (!child.HasExited && child.StartTime >= notBefore
-                        && ImagePath(entry.ProcessId) is { } path
-                        && path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
-                        return child;
-                }
-                catch
-                {
-                    // Процесс уже вышел или к нему нет доступа — не наш случай.
-                }
-                child?.Dispose();
+                list.Add((entry.ProcessId, entry.ParentProcessId));
             }
             while (Process32NextW(snapshot, ref entry));
         }
@@ -56,6 +118,26 @@ public static class ProcessTree
         {
             CloseHandle(snapshot);
         }
+        return list;
+    }
+
+    private static Process? TryMatchProcess(uint pid, DateTime notBefore, string root)
+    {
+        var path = ImagePath(pid);
+        if (path is null || !path.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return null;
+
+        Process? child = null;
+        try
+        {
+            child = Process.GetProcessById((int)pid);
+            if (!child.HasExited && child.StartTime >= notBefore)
+                return child;
+        }
+        catch
+        {
+            // Процесс уже вышел или к нему нет доступа — не наш случай.
+        }
+        child?.Dispose();
         return null;
     }
 

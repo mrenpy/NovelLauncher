@@ -22,6 +22,9 @@ public partial class CompanionViewModel
     /// <summary>Шире этого картинку не декодируем: карта на 8000 px съела бы сотни мегабайт.</summary>
     private const int MaxImageWidth = 1800;
 
+    /// <summary>Ограничение площади картинки (4 МП ≈ 16 МБ RGBA): высокие вертикальные схемы не съедят RAM.</summary>
+    private const long MaxImagePixels = 4_000_000;
+
     /// <summary>Столько абзацев подряд считаются одним местом прохождения.</summary>
     private const int FollowWindow = 10;
 
@@ -129,7 +132,7 @@ public partial class CompanionViewModel
         Paragraphs = Array.Empty<GuideParagraph>();
         var oldImage = GuideImage;
         GuideImage = null;
-        oldImage?.Dispose();
+        ImageDecoder.DisposeLater(oldImage);
 
         if (file is null)
         {
@@ -262,14 +265,25 @@ public partial class CompanionViewModel
     {
         try
         {
-            int width;
+            int width, height;
             using (var codec = SKCodec.Create(path))
             {
                 if (codec is null) return null;
                 width = codec.Info.Width;
+                height = codec.Info.Height;
             }
+            if (width <= 0 || height <= 0) return null;
+
+            var targetWidth = Math.Min(width, MaxImageWidth);
+            var scaledHeight = (long)Math.Ceiling((double)height * targetWidth / width);
+            if ((long)targetWidth * scaledHeight > MaxImagePixels)
+            {
+                var factor = Math.Sqrt((double)MaxImagePixels / ((long)width * height));
+                targetWidth = Math.Min(targetWidth, Math.Max(1, (int)Math.Floor(width * factor)));
+            }
+
             using var stream = File.OpenRead(path);
-            return width > MaxImageWidth ? Bitmap.DecodeToWidth(stream, MaxImageWidth) : new Bitmap(stream);
+            return targetWidth < width ? Bitmap.DecodeToWidth(stream, targetWidth) : new Bitmap(stream);
         }
         catch
         {

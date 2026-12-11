@@ -12,7 +12,7 @@
 # доходит. Объектов агента в store и persistent нет - сохранения грузятся и без него.
 from __future__ import unicode_literals, division
 
-import sys, os, io, json, time, re
+import sys, os, io, json, time, re, types
 
 VERSION = 2
 q = []          # команды от потока DLL: (kind, payload, done, res, buf, cap)
@@ -50,6 +50,7 @@ S.after = None              # действие команды: выполняе�
 S.vs = {'items': [], 'scanned': 0, 'trunc': False}     # поиск переменных: найденное
 S.vjob = None               # идущий поиск (генератор, порция за тик)
 S.vjournal = []             # правки переменных: можно вернуть
+S.launcher_pid = 0          # PID лаунчера для адресного AllowSetForegroundWindow
 
 
 def _fs(path):
@@ -172,22 +173,37 @@ def _is_control(e):
         return False
 
 
+def _byte_at(data, index):
+    return ord(data[index]) if PY2 else data[index]
+
+
+def _trim_utf8(data, limit):
+    """Обрезает UTF-8 байты не длиннее limit, не разрывая многобайтовый символ."""
+    if limit <= 0:
+        return b''
+    if len(data) <= limit:
+        return data
+    end = limit
+    # Если data[end] — continuation byte (10xxxxxx), отступаем назад до начала символа.
+    if end > 0 and (_byte_at(data, end) & 0xC0) == 0x80:
+        while end > 0 and (_byte_at(data, end - 1) & 0xC0) == 0x80:
+            end -= 1
+        if end > 0 and (_byte_at(data, end - 1) & 0x80) != 0:
+            end -= 1
+    return data[:end]
+
+
 def _run_item(item):
     kind, payload, done, res, buf, cap = item
     rc, text = -6, ''
     pending = None
     try:
-        if kind == 'py':
-            import renpy
-            ns = {'__name__': '_nl_cmd', 'renpy': renpy, 'rx': renpy.exports,
-                  'store': renpy.store, 'nl': sys.modules.get('_nl')}
-            eval(compile(payload, '<nl>', 'exec'), ns)
-            rc = int(ns.get('nl_result', 0))
-            text = ns.get('nl_text', '') or ''
-        else:
+        if kind == 'cmd':
             if isinstance(payload, bytes):
                 payload = payload.decode('utf-8', 'replace')
             rc, text = _command(payload)
+        else:
+            rc, text = -6, 'unsupported command'
     except BaseException as e:
         if _is_control(e):
             pending, rc = e, 0      # команда выполнена: игра уходит по переходу
@@ -203,7 +219,7 @@ def _reply(done, res, buf, cap, rc, text):
         import ctypes
         if buf and cap:
             data = text if isinstance(text, bytes) else _text(text).encode('utf-8')
-            data = data[:cap - 1]
+            data = _trim_utf8(data, cap - 1)
             if data:
                 ctypes.memmove(buf, data, len(data))
             ctypes.c_char.from_address(buf + len(data)).value = b'\0'
@@ -224,6 +240,15 @@ def _command(line):
         return 0, ''
     if name == 'ping':
         return VERSION, ''
+    if name == 'companion' and len(parts) >= 2:
+        try:
+            pid = int(parts[1])
+            if pid > 0:
+                S.launcher_pid = pid
+                return 0, ''
+        except Exception:
+            pass
+        return -6, 'bad pid'
     if name == 'state':
         return 0, json.dumps(_state())
     if name == 'info':
@@ -318,21 +343,47 @@ def _enc(x):
 
 
 _MISSING = object()
+_DEC_MAX_DEPTH = 8
 
 
-def _dec(x):
+def _dec(x, depth=0):
+    if depth > _DEC_MAX_DEPTH:
+        return _MISSING
     if isinstance(x, dict):
         if 't' in x:
-            items = [_dec(i) for i in x['t']]
+            raw = x['t']
+            if not isinstance(raw, list):
+                return _MISSING
+            items = [_dec(i, depth + 1) for i in raw]
             if any(i is _MISSING for i in items):
                 return _MISSING
             return tuple(items)
         if 'b' in x:
-            return x['b'].encode('utf-8') if PY2 else x['b']
+            val = x['b']
+            if not isinstance(val, _text):
+                return _MISSING
+            return val.encode('utf-8') if PY2 else val
         if 'l' in x:
-            return int(x['l'])
+            try:
+                return int(x['l'])
+            except Exception:
+                return _MISSING
         return _MISSING
     return x
+
+
+def _replace_file(src, dst):
+    """Атомарно заменяет dst файлом src (Windows: os.replace в Py3, MoveFileExW в Py2)."""
+    if hasattr(os, 'replace'):
+        os.replace(src, dst)
+        return
+    import ctypes
+    k32 = ctypes.WinDLL('kernel32')
+    k32.MoveFileExW.restype = ctypes.c_int
+    k32.MoveFileExW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+    # MOVEFILE_REPLACE_EXISTING (0x1) | MOVEFILE_WRITE_THROUGH (0x8)
+    if not k32.MoveFileExW(_fs(src), _fs(dst), 0x9):
+        raise OSError('MoveFileExW failed')
 
 
 def _load_file():
@@ -345,12 +396,24 @@ def _load_file():
             data = json.loads(f.read())
         finally:
             f.close()
-        for k in S.opts:
-            S.opts[k] = bool(data.get('opts', {}).get(k, False))
+        if not isinstance(data, dict):
+            return
+        opts = data.get('opts')
+        if isinstance(opts, dict):
+            for k in S.opts:
+                S.opts[k] = bool(opts.get(k, False))
         j = {}
-        for k, items in (data.get('journal') or {}).items():
-            vals = [_dec(i) for i in items]
-            j[k] = [v for v in vals if v is not _MISSING]
+        journal = data.get('journal')
+        if isinstance(journal, dict):
+            for k, items in journal.items():
+                if not isinstance(items, list):
+                    continue
+                vals = [_dec(i) for i in items]
+                vals = [v for v in vals if v is not _MISSING]
+                if k == 'flags':
+                    vals = [a for a in vals if isinstance(a, _text)
+                            and not a.startswith('_') and _GALLERY_FLAG.search(a)]
+                j[k] = vals
         S.journal = j
     except Exception:
         _log_exc('load')
@@ -377,9 +440,7 @@ def _save_file():
             f.write(text)
         finally:
             f.close()
-        if os.path.exists(path):
-            os.remove(path)
-        os.rename(tmp, path)
+        _replace_file(tmp, path)
     except Exception:
         _log_exc('save')
 
@@ -596,10 +657,14 @@ def _console_class(c):
     if cls is None or cls.__bases__[0] is not c.DebugConsole:
         class NLConsole(c.DebugConsole):
             def __reduce__(self):
-                return (time.sleep, (0,))       # при загрузке даёт None
+                # Protocol 4+ (Python 3 / Ren'Py 8) поддерживает dict.get;
+                # protocol 2 (Python 2.7 / Ren'Py 7) требует функцию верхнего уровня модуля.
+                return (re.match, ('a', '')) if PY2 else (dict.get, ({}, 0))
 
             def __reduce_ex__(self, protocol):
-                return (time.sleep, (0,))
+                if not PY2 and protocol >= 4:
+                    return (dict.get, ({}, 0))
+                return (re.match, ('a', ''))
         cls = S.console_cls = NLConsole
     return cls
 
@@ -874,6 +939,8 @@ def _undo():
             except Exception:
                 pass
     for a in S.journal.get('flags', []):
+        if not isinstance(a, _text) or a.startswith('_') or not _GALLERY_FLAG.search(a):
+            continue
         if getattr(p, a, None) is True:
             setattr(p, a, False)
             count += 1
@@ -1205,14 +1272,27 @@ _V_SKIP_MODULES = frozenset([
     'http', 'email', 'subprocess', 'future', 'past', 'six', '_nl'])
 
 
+_V_FORBIDDEN_TYPES = (
+    type,
+    types.ModuleType,
+    types.FunctionType,
+    types.MethodType,
+    types.BuiltinFunctionType,
+    types.BuiltinMethodType,
+    types.FrameType,
+    types.TracebackType,
+    types.CodeType,
+)
+
+
 def _v_is_game_object(v):
     """Объект класса самой игры (а не Ren'Py и не стандартной библиотеки)."""
     try:
+        if isinstance(v, _V_FORBIDDEN_TYPES) or callable(v):
+            return False
         cls = getattr(v, '__class__', None) or type(v)
         mod = getattr(cls, '__module__', '') or ''
         if mod.split('.')[0] in _V_SKIP_MODULES or mod.startswith('store._'):
-            return False
-        if isinstance(v, type) or callable(v):
             return False
         return isinstance(getattr(v, '__dict__', None), dict)
     except Exception:
@@ -1306,12 +1386,30 @@ def _v_walk():
                         stack.append((key + (step,), x, depth + 1))
 
 
+_V_MAX_PATH_LEN = 6
+
+
+def _v_check_root(st, name):
+    if st != 'store':
+        if not st.startswith('store.') or st.startswith('store._') or st in _V_ENGINE_STORES:
+            raise ValueError('forbidden store')
+    if not name or name.startswith('_') or (st == 'store' and name in _V_ENGINE_NAMES):
+        raise ValueError('forbidden root')
+
+
 def _v_step_get(cont, step):
     kind, k = step
     if kind == 'a':
+        k = _t(k)
+        if not k or k.startswith('_') or not _v_is_game_object(cont):
+            raise ValueError('forbidden attr')
         return getattr(cont, k)
     if kind == 'i':
+        if not isinstance(cont, (list, tuple)):
+            raise ValueError('not sequence')
         return cont[int(k)]
+    if not isinstance(cont, dict):
+        raise ValueError('not dict')
     try:
         return cont[k]
     except KeyError:
@@ -1323,10 +1421,17 @@ def _v_step_get(cont, step):
 def _v_step_set(cont, step, value):
     kind, k = step
     if kind == 'a':
+        k = _t(k)
+        if not k or k.startswith('_') or not _v_is_game_object(cont):
+            raise ValueError('forbidden attr')
         setattr(cont, k, value)
     elif kind == 'i':
+        if not isinstance(cont, list):
+            raise ValueError('not list')
         cont[int(k)] = value
     else:
+        if not isinstance(cont, dict):
+            raise ValueError('not dict')
         if PY2 and isinstance(k, _text) and k not in cont and k.encode('utf-8') in cont:
             k = k.encode('utf-8')
         cont[k] = value
@@ -1334,14 +1439,26 @@ def _v_step_set(cont, step, value):
 
 def _v_key(raw):
     """Путь из JSON: ["store", "mc", ["a", "love"]] -> кортеж."""
-    if not isinstance(raw, list) or len(raw) < 2:
+    if not isinstance(raw, (list, tuple)) or not (2 <= len(raw) <= _V_MAX_PATH_LEN):
         raise ValueError('path')
-    key = [_t(raw[0]), _t(raw[1])]
-    for st in raw[2:]:
-        kind = _t(st[0])
+    st, name = _t(raw[0]), _t(raw[1])
+    _v_check_root(st, name)
+    key = [st, name]
+    for stp in raw[2:]:
+        if not isinstance(stp, (list, tuple)) or len(stp) != 2:
+            raise ValueError('path')
+        kind = _t(stp[0])
         if kind not in ('a', 'k', 'n', 'i'):
             raise ValueError('path')
-        key.append((kind, int(st[1]) if kind in ('n', 'i') else _t(st[1])))
+        if kind in ('n', 'i'):
+            if isinstance(stp[1], bool):
+                raise ValueError('path')
+            val = int(stp[1])
+        else:
+            val = _t(stp[1])
+            if kind == 'a' and (not val or val.startswith('_')):
+                raise ValueError('forbidden attr')
+        key.append((kind, val))
     return tuple(key)
 
 
@@ -1350,11 +1467,19 @@ def _v_raw(key):
 
 
 def _v_locate(key):
-    """Путь -> (контейнер, последний шаг)."""
+    """Путь -> (контейнер, последний шаг). Проверяет безопасность каждого шага."""
+    if not isinstance(key, (list, tuple)) or not (2 <= len(key) <= _V_MAX_PATH_LEN):
+        raise ValueError('path')
+    _v_check_root(key[0], key[1])
     import renpy
     cont, step = renpy.python.store_dicts[key[0]], ('k', key[1])
     for st in key[2:]:
-        cont, step = _v_step_get(cont, step), st
+        cont = _v_step_get(cont, step)
+        if not (isinstance(cont, (dict, list, tuple)) or _v_is_game_object(cont)):
+            raise ValueError('forbidden container')
+        if st[0] == 'a' and (not _t(st[1]) or _t(st[1]).startswith('_')):
+            raise ValueError('forbidden attr')
+        step = st
     return cont, step
 
 
@@ -1643,6 +1768,33 @@ def _vars_cmd(arg):
     return -6, 'unknown vars op'
 
 
+def _launcher_pid(k32):
+    """PID процесса лаунчера: из команды companion, Win32-окружения NL_LAUNCHER_PID или os.environ."""
+    if S.launcher_pid and S.launcher_pid > 0:
+        return int(S.launcher_pid)
+    try:
+        import ctypes
+        k32.GetEnvironmentVariableW.restype = ctypes.c_uint32
+        k32.GetEnvironmentVariableW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+        buf = ctypes.create_unicode_buffer(32)
+        n = k32.GetEnvironmentVariableW('NL_LAUNCHER_PID', buf, 32)
+        if 0 < n < 32:
+            pid = int(buf.value.strip())
+            if pid > 0:
+                return pid
+    except Exception:
+        pass
+    try:
+        raw = os.environ.get('NL_LAUNCHER_PID')
+        if raw:
+            pid = int(raw.strip())
+            if pid > 0:
+                return pid
+    except Exception:
+        pass
+    return 0
+
+
 def _signal_launcher():
     """Просит лаунчер открыть окно-компаньон: взводит событие, которое лаунчер
     создал для этой игры. False - лаунчер не слушает (закрыт или старый)."""
@@ -1657,11 +1809,12 @@ def _signal_launcher():
         if not h:
             return False
         try:
-            # Окно игры сейчас активное, и только оно может разрешить другому
-            # процессу выйти вперёд: иначе окно лаунчера лишь мигнёт в панели задач.
+            # Окно игры сейчас активное, и только оно может разрешить лаунчеру
+            # выйти вперёд: передаём PID лаунчера (ASFW_ANY — лишь если PID неизвестен).
             u32 = ctypes.WinDLL('user32')
             u32.AllowSetForegroundWindow.argtypes = [ctypes.c_uint32]
-            u32.AllowSetForegroundWindow(0xFFFFFFFF)    # ASFW_ANY
+            lpid = _launcher_pid(k32)
+            u32.AllowSetForegroundWindow(lpid if lpid > 0 else 0xFFFFFFFF)
         except Exception:
             pass
         ok = bool(k32.SetEvent(h))
@@ -2003,6 +2156,25 @@ FONT = 'DejaVuSans.ttf'
 FONT_BOLD = 'DejaVuSans-Bold.ttf'
 
 
+def _pick_font(renpy_mod):
+    """DejaVuSans.ttf, если он доступен в игре; иначе шрифт по умолчанию самого Ren'Py."""
+    try:
+        if renpy_mod.exports.loadable(FONT):
+            return FONT
+    except Exception:
+        pass
+    fallback = getattr(renpy_mod.config, 'default_font', None)
+    if fallback:
+        return fallback
+    try:
+        style_font = getattr(renpy_mod.style.default, 'font', None)
+        if style_font:
+            return style_font
+    except Exception:
+        pass
+    return FONT
+
+
 def _menu_class():
     if S.menu_cls is not None:
         return S.menu_cls
@@ -2017,7 +2189,8 @@ def _menu_class():
     Text = renpy.text.text.Text
     Ignore = renpy.display.core.IgnoreEvent
     EVENTNAME = renpy.display.core.EVENTNAME
-    bold_ok = renpy.exports.loadable(FONT_BOLD)
+    base_font = _pick_font(renpy)
+    bold_ok = (base_font == FONT) and renpy.exports.loadable(FONT_BOLD)
 
     class NLMenu(Displayable):
         """Шторка справа: список пунктов, подсказка, клавиши. Рисует и разбирает
@@ -2183,7 +2356,7 @@ def _menu_class():
             d = self.texts.get(key)
             if d is None:
                 props = dict(style='default', substitute=False, size=size, color=color,
-                             font=FONT_BOLD if (bold and bold_ok) else FONT,
+                             font=FONT_BOLD if (bold and bold_ok) else base_font,
                              bold=bool(bold and not bold_ok), italic=False, underline=False,
                              strikethrough=False, outlines=[], kerning=0, line_spacing=0,
                              first_indent=0, rest_indent=0, antialias=True, drop_shadow=None,
@@ -2191,7 +2364,7 @@ def _menu_class():
                 try:
                     d = Text(s, **props)
                 except Exception:
-                    d = Text(s, style='default', substitute=False, size=size, color=color, font=FONT)
+                    d = Text(s, style='default', substitute=False, size=size, color=color, font=base_font)
                 self.texts[key] = d
             return d
 

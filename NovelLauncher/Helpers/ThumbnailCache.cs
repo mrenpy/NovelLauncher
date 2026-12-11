@@ -33,7 +33,12 @@ public sealed class ThumbnailCache
     public static double DisplayScale
     {
         get => Volatile.Read(ref _displayScale);
-        set => Volatile.Write(ref _displayScale, Math.Clamp(value, 0.5, 8.0));
+        set
+        {
+            var clamped = Math.Clamp(value, 0.5, 8.0);
+            var quantized = Math.Ceiling(clamped * 4.0) / 4.0;
+            Volatile.Write(ref _displayScale, quantized);
+        }
     }
 
     /// <summary>
@@ -96,20 +101,31 @@ public sealed class ThumbnailCache
         if (bitmap is null) return null;
 
         var bytes = (long)bitmap.PixelSize.Width * bitmap.PixelSize.Height * 4;
+        Bitmap? racedBitmap = null;
         lock (_lock)
         {
             if (_index.TryGetValue(key, out var raced))
-                return raced.Value.Bitmap; // параллельная загрузка успела раньше — наша копия уйдёт в GC
-
-            _index[key] = _order.AddFirst(new Entry(key, bitmap, bytes));
-            _bytes += bytes;
-
-            while (_bytes > _budgetBytes && _order.Last is { } last && last != _order.First)
             {
-                _order.RemoveLast();
-                _index.Remove(last.Value.Key);
-                _bytes -= last.Value.Bytes;
+                racedBitmap = raced.Value.Bitmap;
             }
+            else
+            {
+                _index[key] = _order.AddFirst(new Entry(key, bitmap, bytes));
+                _bytes += bytes;
+
+                while (_bytes > _budgetBytes && _order.Last is { } last && last != _order.First)
+                {
+                    _order.RemoveLast();
+                    _index.Remove(last.Value.Key);
+                    _bytes -= last.Value.Bytes;
+                }
+            }
+        }
+        if (racedBitmap is not null)
+        {
+            // Параллельная загрузка успела раньше — освобождаем лишнюю, никуда не привязанную копию сразу.
+            bitmap.Dispose();
+            return racedBitmap;
         }
         return bitmap;
     }

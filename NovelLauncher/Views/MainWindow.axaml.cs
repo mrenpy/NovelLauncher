@@ -39,12 +39,33 @@ public partial class MainWindow : Window
         if (listBox is not null)
             listBox.SelectionChanged += OnGamesSelectionChanged;
 
-        // Карусель скриншотов: стрелки по краям + горизонтальная прокрутка колесом.
+        // Карусель скриншотов: стрелки по краям + горизонтальная прокрутка колесом
+        // и ленивая загрузка/освобождение миниатюр по виртуализации контейнеров.
         var shotsScroll = this.FindControl<ScrollViewer>("ShotsScroll");
         if (shotsScroll is not null)
         {
             shotsScroll.ScrollChanged += (_, _) => UpdateShotsNav();
             shotsScroll.PointerWheelChanged += OnShotsWheel;
+        }
+        var shotsList = this.FindControl<ItemsControl>("ShotsList");
+        if (shotsList is not null)
+        {
+            shotsList.ContainerPrepared += (_, e) =>
+            {
+                if (e.Container.DataContext is ScreenshotItem item && DataContext is MainViewModel vm)
+                {
+                    item.IsRealized = true;
+                    vm.EnsureScreenshotThumbnail(item);
+                }
+            };
+            shotsList.ContainerClearing += (_, e) =>
+            {
+                if (e.Container.DataContext is ScreenshotItem item)
+                {
+                    item.IsRealized = false;
+                    item.ReleaseThumbnail();
+                }
+            };
         }
 
         // Иконка максимизации и активность resize-грипов следят за состоянием окна.
@@ -509,6 +530,11 @@ public partial class MainWindow : Window
         Close();
     }
 
+    // У каждого элемента ленты правый Margin=10 DIP вместо StackPanel.Spacing —
+    // вычитаем этот замыкающий отступ из Extent, чтобы прокрутка и стрелки совпадали с краем последней миниатюры.
+    private static double ShotsMaxOffset(ScrollViewer scroll) =>
+        Math.Max(0, scroll.Extent.Width - 10 - scroll.Viewport.Width);
+
     // Стрелки карусели видны только когда есть куда листать.
     private void UpdateShotsNav()
     {
@@ -517,7 +543,7 @@ public partial class MainWindow : Window
         var next = this.FindControl<Button>("ShotsNext");
         if (scroll is null || prev is null || next is null) return;
 
-        var max = Math.Max(0, scroll.Extent.Width - scroll.Viewport.Width);
+        var max = ShotsMaxOffset(scroll);
         prev.IsVisible = scroll.Offset.X > 1;
         next.IsVisible = scroll.Offset.X < max - 1;
     }
@@ -533,7 +559,7 @@ public partial class MainWindow : Window
 
         // Ровно одна страница: три миниатюры 206 DIP + три промежутка по 10.
         const double step = 3 * (206 + 10);
-        var max = Math.Max(0, scroll.Extent.Width - scroll.Viewport.Width);
+        var max = ShotsMaxOffset(scroll);
         scroll.Offset = new Vector(
             Math.Clamp(scroll.Offset.X + direction * step, 0, max),
             scroll.Offset.Y);
@@ -544,7 +570,7 @@ public partial class MainWindow : Window
     {
         if (sender is not ScrollViewer scroll || e.Delta.Y == 0) return;
 
-        var max = Math.Max(0, scroll.Extent.Width - scroll.Viewport.Width);
+        var max = ShotsMaxOffset(scroll);
         scroll.Offset = new Vector(
             Math.Clamp(scroll.Offset.X - e.Delta.Y * 140, 0, max),
             scroll.Offset.Y);

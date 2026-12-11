@@ -125,8 +125,9 @@ public partial class CompanionViewModel : ViewModelBase
         CancelGuideLoad();
         FlushNotes();
         CompanionStore.SaveState(GameId, _state);
-        GuideImage?.Dispose();
+        var oldImage = GuideImage;
         GuideImage = null;
+        ImageDecoder.DisposeLater(oldImage);
     }
 
     // ---- вкладки

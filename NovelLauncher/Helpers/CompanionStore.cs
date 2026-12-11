@@ -140,7 +140,28 @@ public static class CompanionStore
 
     public static void RemoveGuide(string path)
     {
-        try { if (File.Exists(path)) File.Delete(path); }
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try
+        {
+            var full = Path.GetFullPath(path);
+            var guidesDir = Path.GetDirectoryName(full);
+            var gameDir = guidesDir is not null ? Path.GetDirectoryName(guidesDir) : null;
+            var notesDir = gameDir is not null ? Path.GetDirectoryName(gameDir) : null;
+            var expectedRoot = Path.GetFullPath(RootDirectory)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var actualRoot = notesDir?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+            if (guidesDir is null
+                || !string.Equals(Path.GetFileName(guidesDir), "guides", StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(actualRoot, expectedRoot, StringComparison.OrdinalIgnoreCase)
+                || !PathHelper.IsPathInsideDirectory(full, guidesDir))
+            {
+                AppLog.Write("WRN", "Companion", $"Отклонён небезопасный путь удаления прохождения: {path}", null);
+                return;
+            }
+
+            if (File.Exists(full)) File.Delete(full);
+        }
         catch (Exception ex) { AppLog.Write("WRN", "Companion", "Не удалось удалить прохождение", ex); }
     }
 

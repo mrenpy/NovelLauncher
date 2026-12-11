@@ -6,8 +6,6 @@
 //    (ровно тот кадр, что на экране; работает и в эксклюзивном fullscreen);
 //  - "AGENT <команда>" — команда агенту в Ren'Py (nl_agent.py), отвечает
 //    "OK <код> <текст>" / "ERR:<код>";
-//  - "CHEAT <code>" — выполняет Python в главном потоке Ren'Py (через очередь
-//    агента), отвечает "OK[ <текст>]" / "ERR:<код>";
 //  - "STATUS" — "OK renpy=<-1|0|1> input=<0|1> agent=<0|1>" (диагностика);
 //  - "KEYS <код> <модификаторы>" — клавиши меню оверлея из настроек лаунчера
 //    (код клавиши Windows; модификаторы: 1 Ctrl, 2 Alt, 4 Shift), отвечает "OK";
@@ -23,6 +21,7 @@
 
 #include <windows.h>
 #include <windowsx.h>
+#include <sddl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <shlwapi.h>
@@ -70,8 +69,32 @@
 #ifndef GL_UNPACK_SKIP_ROWS
 #define GL_UNPACK_SKIP_ROWS 0x0CF3
 #endif
+#ifndef GL_CLAMP_TO_EDGE
+#define GL_CLAMP_TO_EDGE 0x812F
+#endif
+#ifndef GL_ACTIVE_TEXTURE
+#define GL_ACTIVE_TEXTURE 0x84E0
+#endif
 #ifndef GL_PIXEL_UNPACK_BUFFER
 #define GL_PIXEL_UNPACK_BUFFER 0x88EC
+#endif
+#ifndef GL_PIXEL_UNPACK_BUFFER_BINDING
+#define GL_PIXEL_UNPACK_BUFFER_BINDING 0x88EF
+#endif
+#ifndef GL_PIXEL_PACK_BUFFER
+#define GL_PIXEL_PACK_BUFFER 0x88EB
+#endif
+#ifndef GL_PIXEL_PACK_BUFFER_BINDING
+#define GL_PIXEL_PACK_BUFFER_BINDING 0x88ED
+#endif
+#ifndef GL_PACK_ROW_LENGTH
+#define GL_PACK_ROW_LENGTH 0x0D02
+#endif
+#ifndef GL_PACK_SKIP_PIXELS
+#define GL_PACK_SKIP_PIXELS 0x0D04
+#endif
+#ifndef GL_PACK_SKIP_ROWS
+#define GL_PACK_SKIP_ROWS 0x0D03
 #endif
 
 #pragma comment(lib, "shlwapi.lib")
@@ -84,28 +107,57 @@
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "kernel32.lib")
+#pragma comment(lib, "advapi32.lib")
 
 #define TOAST_SHOW_MS 2600
 
 // ------------------------- общее состояние -------------------------
 
+static volatile LONG   g_shuttingDown  = 0;
+static volatile LONG   g_mhInitialized = 0;
+static volatile LONG   g_launcherPid   = 0;
+static HANDLE          g_stopEvent     = NULL;
+static HANDLE          g_workerThread  = NULL;
+static HANDLE          g_agentThread   = NULL;
+static HANDLE          g_shotThread    = NULL;
+static bool            g_csReady       = false;
+
 static volatile LONG64 g_showTick  = 0;  // GetTickCount64 момента последнего SHOW
 static volatile LONG   g_d3dReady  = 0;
 static volatile LONG   g_glReady   = 0;
 static volatile LONG   g_shotReq   = 0;  // запрошен захват backbuffer'а
-static volatile LONG   g_shotDone  = 0;  // захват завершён (успех в g_shotOk)
 static volatile LONG   g_shotOk    = 0;
 
-static WCHAR    g_dllDir[MAX_PATH];      // папка overlay dll — toast.png, payload
-static WCHAR    g_shotPath[MAX_PATH];    // куда сохранять PNG
-static HWND     g_hwnd = NULL;           // окно игры (для KickWindow и курсора)
-static ULONG_PTR g_gdip = 0;             // GDI+ token
+static CRITICAL_SECTION g_shotCs;        // защищает g_shotPath, g_shotBusy, g_shotJob
+static HANDLE           g_shotWakeEvent = NULL; // будит ShotThread
+static HANDLE           g_shotDoneEvent = NULL; // завершён захват + сохранение PNG
+static bool             g_shotBusy      = false;
+
+static WCHAR    g_dllDir[MAX_PATH]   = {};      // папка overlay dll — toast.png, payload
+static WCHAR    g_shotPath[MAX_PATH] = {};      // куда сохранять PNG (под g_shotCs)
+static HWND     g_hwnd = NULL;                  // окно игры (для KickWindow и курсора)
+static ULONG_PTR g_gdip = 0;                    // GDI+ token
+static CLSID    g_pngClsid = {};                // кэшированный CLSID PNG-кодека GDI+
+static bool     g_hasPngClsid = false;
 
 static int      g_texW = 0, g_texH = 0;
-static uint8_t* g_pixels = nullptr;      // тост, BGRA premultiplied
+static uint8_t* g_pixels = nullptr;             // тост, BGRA premultiplied
 
-static int SavePixelsPng(const WCHAR* path, const uint8_t* bgra,
-                         int w, int h, bool flip, bool swapRB);
+struct ShotJob
+{
+    uint8_t* pixels;
+    int      w;
+    int      h;
+    int      stride;
+    bool     swapRB;
+    WCHAR    path[MAX_PATH];
+};
+static ShotJob g_shotJob      = {};
+static bool    g_shotJobReady = false;
+
+static int  SavePixelsPng(const WCHAR* path, uint8_t* pixels,
+                          int w, int h, int stride, bool swapRB);
+static void SubmitShot(uint8_t* pixels, int w, int h, int stride, bool swapRB);
 
 // ------------------------- пробуждение event-driven игры ------------------
 
@@ -137,11 +189,16 @@ static BOOL CALLBACK EnumGameWnd(HWND w, LPARAM lp)
 /// ScreenToClient и промахи хит-теста меню).
 static HWND GameHwnd()
 {
-    if (g_hwnd && IsWindow(g_hwnd)) return g_hwnd;
+    HWND cur = (HWND)InterlockedCompareExchangePointer((PVOID*)&g_hwnd, NULL, NULL);
+    if (cur && IsWindow(cur)) return cur;
     EnumGameCtx c = { NULL, 0 };
     EnumWindows(EnumGameWnd, (LPARAM)&c);
-    if (c.best) g_hwnd = c.best;
-    return g_hwnd;
+    if (c.best)
+    {
+        InterlockedExchangePointer((PVOID*)&g_hwnd, c.best);
+        return c.best;
+    }
+    return cur;
 }
 
 /// (старое GameHwnd заменено на поиск самого большого окна выше)
@@ -163,15 +220,17 @@ static void KickWindow()
 static int LoadToastFile(const WCHAR* name)
 {
     WCHAR path[MAX_PATH];
-    lstrcpyW(path, g_dllDir);
-    lstrcatW(path, name);
+    int pathLen = swprintf_s(path, MAX_PATH, L"%s%s", g_dllDir, name);
+    if (pathLen <= 0 || pathLen >= MAX_PATH) return -1;
     if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return -1;
 
     Gdiplus::Bitmap* bmp = Gdiplus::Bitmap::FromFile(path);
     if (!bmp || bmp->GetLastStatus() != Gdiplus::Ok) { if (bmp) delete bmp; return -1; }
 
     UINT w = bmp->GetWidth(), hgt = bmp->GetHeight();
-    g_pixels = (uint8_t*)HeapAlloc(GetProcessHeap(), 0, w * hgt * 4);
+    if (w == 0 || hgt == 0 || w > 2048 || hgt > 2048) { delete bmp; return -1; }
+    size_t bytes = (size_t)w * (size_t)hgt * 4;
+    g_pixels = (uint8_t*)HeapAlloc(GetProcessHeap(), 0, bytes);
     if (!g_pixels) { delete bmp; return -1; }
 
     Gdiplus::BitmapData bd;
@@ -180,8 +239,8 @@ static int LoadToastFile(const WCHAR* name)
                       PixelFormat32bppPARGB, &bd) == Gdiplus::Ok)
     {
         for (UINT y = 0; y < hgt; y++)
-            memcpy(g_pixels + (size_t)y * w * 4,
-                   (uint8_t*)bd.Scan0 + (int)y * bd.Stride, w * 4);
+            memcpy(g_pixels + (size_t)y * (size_t)w * 4,
+                   (const uint8_t*)bd.Scan0 + (ptrdiff_t)y * bd.Stride, (size_t)w * 4);
         bmp->UnlockBits(&bd);
         g_texW = (int)w; g_texH = (int)hgt;
     }
@@ -200,47 +259,133 @@ static int LoadToastPixels()
     return LoadToastFile(L"toast.png");
 }
 
-static CLSID PngClsid()
+static void InitPngClsid()
 {
-    CLSID clsid = {};
+    g_hasPngClsid = false;
     UINT num = 0, size = 0;
-    Gdiplus::GetImageEncodersSize(&num, &size);
-    if (!num) return clsid;
+    if (Gdiplus::GetImageEncodersSize(&num, &size) != Gdiplus::Ok || !num || !size)
+        return;
     Gdiplus::ImageCodecInfo* info =
         (Gdiplus::ImageCodecInfo*)HeapAlloc(GetProcessHeap(), 0, size);
     if (info && Gdiplus::GetImageEncoders(num, size, info) == Gdiplus::Ok)
+    {
         for (UINT i = 0; i < num; i++)
-            if (lstrcmpW(info[i].MimeType, L"image/png") == 0) { clsid = info[i].Clsid; break; }
+        {
+            if (lstrcmpW(info[i].MimeType, L"image/png") == 0)
+            {
+                g_pngClsid = info[i].Clsid;
+                g_hasPngClsid = true;
+                break;
+            }
+        }
+    }
     if (info) HeapFree(GetProcessHeap(), 0, info);
-    return clsid;
 }
 
-/// Сохраняет буфер BGRA (top-down) как PNG. flip — переворачивает (GL bottom-up).
-static int SavePixelsPng(const WCHAR* path, const uint8_t* bgra,
-                         int w, int h, bool flip, bool swapRB)
+/// Сохраняет top-down буфер BGRA (или RGBA при swapRB=true) в PNG.
+/// Вызывается только из фонового ShotThread; владеет буфером pixels.
+static int SavePixelsPng(const WCHAR* path, uint8_t* pixels,
+                         int w, int h, int stride, bool swapRB)
 {
-    uint8_t* copy = (uint8_t*)HeapAlloc(GetProcessHeap(), 0, (size_t)w * h * 4);
-    if (!copy) return -1;
-    for (int y = 0; y < h; y++)
+    if (!path || !path[0] || !pixels || w <= 0 || h <= 0 || stride < w * 4 || !g_hasPngClsid)
+        return -1;
+
+    if (swapRB)
     {
-        const uint8_t* src = bgra + (size_t)(flip ? h - 1 - y : y) * w * 4;
-        uint8_t* dst = copy + (size_t)y * w * 4;
-        if (swapRB)
+        for (int y = 0; y < h; y++)
+        {
+            uint8_t* row = pixels + (size_t)y * (size_t)stride;
             for (int x = 0; x < w; x++)
             {
-                dst[x * 4 + 0] = src[x * 4 + 2];
-                dst[x * 4 + 1] = src[x * 4 + 1];
-                dst[x * 4 + 2] = src[x * 4 + 0];
-                dst[x * 4 + 3] = src[x * 4 + 3];
+                uint8_t t = row[x * 4 + 0];
+                row[x * 4 + 0] = row[x * 4 + 2];
+                row[x * 4 + 2] = t;
             }
-        else
-            memcpy(dst, src, (size_t)w * 4);
+        }
     }
 
-    Gdiplus::Bitmap bmp(w, h, w * 4, PixelFormat32bppARGB, copy);
-    int ok = bmp.Save(path, &PngClsid(), NULL) == Gdiplus::Ok ? 0 : -1;
-    HeapFree(GetProcessHeap(), 0, copy);
-    return ok;
+    Gdiplus::Bitmap bmp(w, h, stride, PixelFormat32bppARGB, pixels);
+    if (bmp.GetLastStatus() != Gdiplus::Ok) return -1;
+    return bmp.Save(path, &g_pngClsid, NULL) == Gdiplus::Ok ? 0 : -1;
+}
+
+/// Передаёт захваченный рендер-потоком буфер пикселей фоновому ShotThread.
+/// При pixels == nullptr фиксирует ошибку захвата и сразу будит PipeServer.
+static void SubmitShot(uint8_t* pixels, int w, int h, int stride, bool swapRB)
+{
+    EnterCriticalSection(&g_shotCs);
+    if (!pixels || w <= 0 || h <= 0 || stride < w * 4
+        || InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0)
+    {
+        if (pixels) HeapFree(GetProcessHeap(), 0, pixels);
+        g_shotBusy = false;
+        InterlockedExchange(&g_shotOk, 0);
+        if (g_shotDoneEvent) SetEvent(g_shotDoneEvent);
+        LeaveCriticalSection(&g_shotCs);
+        return;
+    }
+
+    if (g_shotJobReady && g_shotJob.pixels)
+        HeapFree(GetProcessHeap(), 0, g_shotJob.pixels);
+    g_shotJob.pixels = pixels;
+    g_shotJob.w = w;
+    g_shotJob.h = h;
+    g_shotJob.stride = stride;
+    g_shotJob.swapRB = swapRB;
+    wcscpy_s(g_shotJob.path, MAX_PATH, g_shotPath);
+    g_shotJobReady = true;
+    LeaveCriticalSection(&g_shotCs);
+    if (g_shotWakeEvent) SetEvent(g_shotWakeEvent);
+}
+
+/// Фоновый поток кодирования и записи скриншотов: GDI+ и дисковый I/O не блокируют рендер игры.
+static DWORD WINAPI ShotThread(LPVOID)
+{
+    HANDLE waits[2] = { g_stopEvent, g_shotWakeEvent };
+    while (InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0)
+    {
+        DWORD wr = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+        if (wr != WAIT_OBJECT_0 + 1) break;
+
+        ShotJob job = {};
+        bool hasJob = false;
+        EnterCriticalSection(&g_shotCs);
+        if (g_shotJobReady)
+        {
+            job = g_shotJob;
+            g_shotJob = {};
+            g_shotJobReady = false;
+            hasJob = true;
+        }
+        LeaveCriticalSection(&g_shotCs);
+
+        if (!hasJob) continue;
+
+        int ok = -1;
+        if (job.pixels)
+        {
+            ok = SavePixelsPng(job.path, job.pixels, job.w, job.h, job.stride, job.swapRB);
+            HeapFree(GetProcessHeap(), 0, job.pixels);
+        }
+
+        EnterCriticalSection(&g_shotCs);
+        InterlockedExchange(&g_shotOk, ok == 0 ? 1 : 0);
+        g_shotBusy = false;
+        if (g_shotDoneEvent) SetEvent(g_shotDoneEvent);
+        LeaveCriticalSection(&g_shotCs);
+    }
+
+    EnterCriticalSection(&g_shotCs);
+    if (g_shotJobReady && g_shotJob.pixels)
+    {
+        HeapFree(GetProcessHeap(), 0, g_shotJob.pixels);
+        g_shotJob.pixels = nullptr;
+        g_shotJobReady = false;
+    }
+    g_shotBusy = false;
+    if (g_shotDoneEvent) SetEvent(g_shotDoneEvent);
+    LeaveCriticalSection(&g_shotCs);
+    return 0;
 }
 
 // ------------------------- D3D11 -------------------------
@@ -295,6 +440,7 @@ static int D3DInitResources(IDXGISwapChain* swap)
 
 static int D3DInitResourcesCore(IDXGISwapChain* swap)
 {
+    if (!g_pixels || g_texW <= 0 || g_texH <= 0) return -1;
     if (swap->GetDevice(__uuidof(ID3D11Device), (void**)&g_dev) != S_OK || !g_dev)
         return -1;
     g_dev->GetImmediateContext(&g_ctx);
@@ -417,31 +563,30 @@ static void D3DRestore(D3DStateBackup& s)
     g_ctx->IASetVertexBuffers(0, 1, &s.vb, &s.stride, &s.offset);
     g_ctx->IASetIndexBuffer(s.ib, s.ifmt, s.ioff);
 
-    if (s.rtv) s.rtv->Release();
-    if (s.dsv) s.dsv->Release();
-    if (s.blend) s.blend->Release();
-    if (s.depth) s.depth->Release();
-    if (s.rs) s.rs->Release();
-    if (s.vs) s.vs->Release();
-    for (UINT i = 0; i < s.vsNum; i++) if (s.vsInst[i]) s.vsInst[i]->Release();
-    if (s.cb) s.cb->Release();
-    for (UINT i = 0; i < s.psNum; i++) if (s.psInst[i]) s.psInst[i]->Release();
-    if (s.srv) s.srv->Release();
-    if (s.samp) s.samp->Release();
-    if (s.gs) s.gs->Release();
-    for (UINT i = 0; i < s.gsNum; i++) if (s.gsInst[i]) s.gsInst[i]->Release();
-    if (s.layout) s.layout->Release();
-    if (s.vb) s.vb->Release();
-    if (s.ib) s.ib->Release();
+    if (s.rtv) { s.rtv->Release(); s.rtv = nullptr; }
+    if (s.dsv) { s.dsv->Release(); s.dsv = nullptr; }
+    if (s.blend) { s.blend->Release(); s.blend = nullptr; }
+    if (s.depth) { s.depth->Release(); s.depth = nullptr; }
+    if (s.rs) { s.rs->Release(); s.rs = nullptr; }
+    if (s.vs) { s.vs->Release(); s.vs = nullptr; }
+    for (UINT i = 0; i < s.vsNum; i++) if (s.vsInst[i]) { s.vsInst[i]->Release(); s.vsInst[i] = nullptr; }
+    if (s.cb) { s.cb->Release(); s.cb = nullptr; }
+    if (s.ps) { s.ps->Release(); s.ps = nullptr; }
+    for (UINT i = 0; i < s.psNum; i++) if (s.psInst[i]) { s.psInst[i]->Release(); s.psInst[i] = nullptr; }
+    if (s.srv) { s.srv->Release(); s.srv = nullptr; }
+    if (s.samp) { s.samp->Release(); s.samp = nullptr; }
+    if (s.gs) { s.gs->Release(); s.gs = nullptr; }
+    for (UINT i = 0; i < s.gsNum; i++) if (s.gsInst[i]) { s.gsInst[i]->Release(); s.gsInst[i] = nullptr; }
+    if (s.layout) { s.layout->Release(); s.layout = nullptr; }
+    if (s.vb) { s.vb->Release(); s.vb = nullptr; }
+    if (s.ib) { s.ib->Release(); s.ib = nullptr; }
 }
 
 /// Рисует спрайт srv размером tw×th в точке (x,y) поверх backbuffer'а.
-static void DrawQuadD3D(IDXGISwapChain* swap, ID3D11RenderTargetView* rtv,
-                        ID3D11ShaderResourceView* srv, int tw, int th, float x, float y)
+static void DrawQuadD3D(ID3D11RenderTargetView* rtv,
+                        ID3D11ShaderResourceView* srv, int tw, int th,
+                        float x, float y, float vw, float vh)
 {
-    DXGI_SWAP_CHAIN_DESC sd;
-    if (FAILED(swap->GetDesc(&sd))) return;
-    float vw = (float)sd.BufferDesc.Width, vh = (float)sd.BufferDesc.Height;
     if (vw < 8 || vh < 8) return;
 
     float cbData[8] = { x, y, (float)tw, (float)th, vw, vh, 0.f, 0.f };
@@ -481,7 +626,10 @@ static void CaptureD3D(IDXGISwapChain* swap)
 {
     if (InterlockedExchange(&g_shotReq, 0) == 0) return;
 
-    int ok = -1;
+    bool captured = false;
+    int capW = 0, capH = 0;
+    bool capSwapRB = false;
+    bool mapped = false;
     ID3D11Device* dev = nullptr;
     ID3D11DeviceContext* ctx = nullptr;
     ID3D11Texture2D *back = nullptr, *resolved = nullptr, *stag = nullptr;
@@ -498,6 +646,7 @@ static void CaptureD3D(IDXGISwapChain* swap)
 
             D3D11_TEXTURE2D_DESC d;
             back->GetDesc(&d);
+            if (d.Width < 8 || d.Height < 8 || d.Width > 16384 || d.Height > 16384) break;
             bool swapRB = (d.Format == DXGI_FORMAT_R8G8B8A8_UNORM ||
                            d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
             bool bgra = (d.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
@@ -525,30 +674,41 @@ static void CaptureD3D(IDXGISwapChain* swap)
 
             D3D11_MAPPED_SUBRESOURCE m;
             if (FAILED(ctx->Map(stag, 0, D3D11_MAP_READ, 0, &m))) break;
+            mapped = true;
             int w = (int)d.Width, h = (int)d.Height;
-            buf = (uint8_t*)HeapAlloc(GetProcessHeap(), 0, (size_t)w * h * 4);
+            size_t rowBytes = (size_t)w * 4;
+            buf = (uint8_t*)HeapAlloc(GetProcessHeap(), 0, rowBytes * (size_t)h);
             if (buf)
             {
                 for (int y = 0; y < h; y++)
-                    memcpy(buf + (size_t)y * w * 4,
-                           (uint8_t*)m.pData + (size_t)y * m.RowPitch, (size_t)w * 4);
+                    memcpy(buf + (size_t)y * rowBytes,
+                           (const uint8_t*)m.pData + (size_t)y * m.RowPitch, rowBytes);
+                capW = w;
+                capH = h;
+                capSwapRB = swapRB;
+                captured = true;
             }
             ctx->Unmap(stag, 0);
-            if (buf)
-                ok = SavePixelsPng(g_shotPath, buf, w, h, false, swapRB);
+            mapped = false;
         }
         while (0);
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { }
 
-    if (buf) HeapFree(GetProcessHeap(), 0, buf);
-    if (stag) stag->Release();
-    if (resolved) resolved->Release();
-    if (back) back->Release();
-    if (dev) dev->Release();
+    if (mapped && ctx && stag) ctx->Unmap(stag, 0);
+    if (stag) { stag->Release(); stag = nullptr; }
+    if (resolved) { resolved->Release(); resolved = nullptr; }
+    if (back) { back->Release(); back = nullptr; }
+    if (ctx) { ctx->Release(); ctx = nullptr; }
+    if (dev) { dev->Release(); dev = nullptr; }
 
-    InterlockedExchange(&g_shotOk, ok == 0 ? 1 : 0);
-    InterlockedExchange(&g_shotDone, 1);
+    if (captured && buf)
+        SubmitShot(buf, capW, capH, capW * 4, capSwapRB);
+    else
+    {
+        if (buf) HeapFree(GetProcessHeap(), 0, buf);
+        SubmitShot(nullptr, 0, 0, 0, false);
+    }
 }
 
 // ------------------------- OpenGL -------------------------
@@ -557,50 +717,9 @@ typedef BOOL (WINAPI* PFN_wglSwapBuffers)(HDC);
 static PFN_wglSwapBuffers OrigWglSwap = nullptr;
 static GLuint g_glTex = 0;
 
-static void CaptureGL(HDC hdc)
-{
-    if (InterlockedExchange(&g_shotReq, 0) == 0) return;
-
-    int ok = -1;
-    uint8_t* buf = nullptr;
-    __try
-    {
-        HWND w = WindowFromDC(hdc);
-        RECT rc;
-        int W = 0, H = 0;
-        if (w && GetClientRect(w, &rc))
-        {
-            W = rc.right - rc.left;
-            H = rc.bottom - rc.top;
-        }
-        if (W >= 8 && H >= 8)
-        {
-            buf = (uint8_t*)HeapAlloc(GetProcessHeap(), 0, (size_t)W * H * 4);
-            if (buf)
-            {
-                GLint oldRb = GL_BACK;
-                glGetIntegerv(GL_READ_BUFFER, &oldRb);
-                glReadBuffer(GL_BACK);
-                glPixelStorei(GL_PACK_ALIGNMENT, 4);
-                glReadPixels(0, 0, W, H, GL_BGRA, GL_UNSIGNED_BYTE, buf);
-                glReadBuffer(oldRb);
-                ok = SavePixelsPng(g_shotPath, buf, W, H, true, false); // GL bottom-up
-            }
-        }
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) { }
-    if (buf) HeapFree(GetProcessHeap(), 0, buf);
-    InterlockedExchange(&g_shotOk, ok == 0 ? 1 : 0);
-    InterlockedExchange(&g_shotDone, 1);
-}
-
-// ------------------------- GL: современный путь (core profile) -------------
-// RenPy 8.x и прочие современные игры создают core-контекст — glBegin/glEnd
-// там невалидны (GL_INVALID_OPERATION). Рисуем через шейдер+VBO+VAO,
-// функции GL 3.x+ добываем через wglGetProcAddress.
-
 typedef void    (APIENTRY* PFN_UseProgram)(GLuint);
 typedef GLuint  (APIENTRY* PFN_CreateShader)(GLenum);
+typedef void    (APIENTRY* PFN_DeleteShader)(GLuint);
 typedef void    (APIENTRY* PFN_ShaderSource)(GLuint, GLsizei, const char**, const GLint*);
 typedef void    (APIENTRY* PFN_CompileShader)(GLuint);
 typedef GLuint  (APIENTRY* PFN_CreateProgram)();
@@ -623,6 +742,7 @@ typedef void    (APIENTRY* PFN_ActiveTexture)(GLenum);
 
 static PFN_UseProgram              pUseProgram;
 static PFN_CreateShader            pCreateShader;
+static PFN_DeleteShader            pDeleteShader;
 static PFN_ShaderSource            pShaderSource;
 static PFN_CompileShader           pCompileShader;
 static PFN_CreateProgram           pCreateProgram;
@@ -640,6 +760,92 @@ static PFN_Uniform2f               pUniform2f;
 static PFN_Uniform1i               pUniform1i;
 static PFN_GetUniformLocation      pGetUniformLocation;
 static PFN_ActiveTexture           pActiveTexture;
+
+static void CaptureGL(HDC hdc)
+{
+    if (InterlockedExchange(&g_shotReq, 0) == 0) return;
+
+    bool captured = false;
+    int W = 0, H = 0;
+    uint8_t* buf = nullptr;
+    uint8_t* rowTmp = nullptr;
+    __try
+    {
+        HWND w = WindowFromDC(hdc);
+        RECT rc;
+        if (w && GetClientRect(w, &rc))
+        {
+            W = rc.right - rc.left;
+            H = rc.bottom - rc.top;
+        }
+        if (W >= 8 && H >= 8 && W <= 16384 && H <= 16384)
+        {
+            size_t rowBytes = (size_t)W * 4;
+            buf = (uint8_t*)HeapAlloc(GetProcessHeap(), 0, rowBytes * (size_t)H);
+            if (buf)
+            {
+                GLint oldRb = GL_BACK;
+                GLint oldAlign = 4, oldRowLen = 0, oldSkipPix = 0, oldSkipRows = 0, oldPbo = 0;
+                glGetIntegerv(GL_READ_BUFFER, &oldRb);
+                glGetIntegerv(GL_PACK_ALIGNMENT, &oldAlign);
+                glGetIntegerv(GL_PACK_ROW_LENGTH, &oldRowLen);
+                glGetIntegerv(GL_PACK_SKIP_PIXELS, &oldSkipPix);
+                glGetIntegerv(GL_PACK_SKIP_ROWS, &oldSkipRows);
+                if (pBindBuffer)
+                {
+                    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &oldPbo);
+                    if (oldPbo) pBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+                }
+
+                glReadBuffer(GL_BACK);
+                glPixelStorei(GL_PACK_ALIGNMENT, 4);
+                glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+                glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+                glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+                glReadPixels(0, 0, W, H, GL_BGRA, GL_UNSIGNED_BYTE, buf);
+
+                if (pBindBuffer && oldPbo) pBindBuffer(GL_PIXEL_PACK_BUFFER, (GLuint)oldPbo);
+                glPixelStorei(GL_PACK_ROW_LENGTH, oldRowLen);
+                glPixelStorei(GL_PACK_SKIP_PIXELS, oldSkipPix);
+                glPixelStorei(GL_PACK_SKIP_ROWS, oldSkipRows);
+                glPixelStorei(GL_PACK_ALIGNMENT, oldAlign);
+                glReadBuffer(oldRb);
+
+                // Переворот строк (OpenGL bottom-up -> top-down) в памяти без GDI+/диска.
+                rowTmp = (uint8_t*)HeapAlloc(GetProcessHeap(), 0, rowBytes);
+                if (rowTmp)
+                {
+                    for (int y = 0; y < H / 2; y++)
+                    {
+                        uint8_t* top = buf + (size_t)y * rowBytes;
+                        uint8_t* bot = buf + (size_t)(H - 1 - y) * rowBytes;
+                        memcpy(rowTmp, top, rowBytes);
+                        memcpy(top, bot, rowBytes);
+                        memcpy(bot, rowTmp, rowBytes);
+                    }
+                    HeapFree(GetProcessHeap(), 0, rowTmp);
+                    rowTmp = nullptr;
+                    captured = true;
+                }
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { }
+
+    if (rowTmp) HeapFree(GetProcessHeap(), 0, rowTmp);
+    if (captured && buf)
+        SubmitShot(buf, W, H, W * 4, false);
+    else
+    {
+        if (buf) HeapFree(GetProcessHeap(), 0, buf);
+        SubmitShot(nullptr, 0, 0, 0, false);
+    }
+}
+
+// ------------------------- GL: современный путь (core profile) -------------
+// RenPy 8.x и прочие современные игры создают core-контекст — glBegin/glEnd
+// там невалидны (GL_INVALID_OPERATION). Рисуем через шейдер+VBO+VAO,
+// функции GL 3.x+ добываем через wglGetProcAddress.
 
 static GLuint g_glProg = 0, g_glVao = 0, g_glVbo = 0;
 static GLint  g_uRect = -1, g_uVp = -1;
@@ -661,7 +867,7 @@ static int GLModernInit()
     if (g_glModern >= 0) return g_glModern;
 
     #define R(n) p##n = (PFN_##n)wglGetProcAddress("gl"#n); if (!p##n) { g_glModern = 0; return 0; }
-    R(UseProgram) R(CreateShader) R(ShaderSource) R(CompileShader)
+    R(UseProgram) R(CreateShader) R(DeleteShader) R(ShaderSource) R(CompileShader)
     R(CreateProgram) R(AttachShader) R(LinkProgram) R(GenVertexArrays)
     R(BindVertexArray) R(GenBuffers) R(BindBuffer) R(BufferData)
     R(EnableVertexAttribArray) R(VertexAttribPointer) R(Uniform4f)
@@ -678,8 +884,14 @@ static int GLModernInit()
     pAttachShader(g_glProg, vs);
     pAttachShader(g_glProg, fs);
     pLinkProgram(g_glProg);
+    pDeleteShader(vs);
+    pDeleteShader(fs);
     g_uRect = pGetUniformLocation(g_glProg, "R");
     g_uVp   = pGetUniformLocation(g_glProg, "V");
+
+    GLint oldVao = 0, oldBuf = 0;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &oldVao);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &oldBuf);
 
     pGenVertexArrays(1, &g_glVao);
     pBindVertexArray(g_glVao);
@@ -692,8 +904,8 @@ static int GLModernInit()
     pVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, (const void*)0);
     pEnableVertexAttribArray(1);
     pVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, (const void*)8);
-    pBindVertexArray(0);
-    pBindBuffer(GL_ARRAY_BUFFER, 0);
+    pBindVertexArray((GLuint)oldVao);
+    pBindBuffer(GL_ARRAY_BUFFER, (GLuint)oldBuf);
 
     g_glModern = (g_glProg && g_glVao && g_uRect >= 0) ? 1 : 0;
     return g_glModern;
@@ -705,13 +917,16 @@ static void DrawSpriteGLModern(GLuint tex, int tw, int th, float x, float y,
 {
     if (!GLModernInit()) return;
 
-    GLint oldProg = 0, oldVao = 0, oldBuf = 0, oldTex = 0;
+    GLint oldProg = 0, oldVao = 0, oldBuf = 0, oldActiveTex = GL_TEXTURE0, oldTex = 0;
     GLboolean oldBlend = glIsEnabled(GL_BLEND);
     GLboolean oldDepth = glIsEnabled(GL_DEPTH_TEST);
     GLboolean oldSciss = glIsEnabled(GL_SCISSOR_TEST);
     glGetIntegerv(GL_CURRENT_PROGRAM, &oldProg);
     glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &oldVao);
     glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &oldBuf);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &oldActiveTex);
+
+    pActiveTexture(GL_TEXTURE0);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &oldTex);
 
     pUseProgram(g_glProg);
@@ -720,16 +935,16 @@ static void DrawSpriteGLModern(GLuint tex, int tw, int th, float x, float y,
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_SCISSOR_TEST);
-    pActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex);
     pUniform4f(g_uRect, x, y, (float)tw, (float)th);
     pUniform2f(g_uVp, (float)vw, (float)vh);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
+    glBindTexture(GL_TEXTURE_2D, (GLuint)oldTex);
+    pActiveTexture((GLenum)oldActiveTex);
     pUseProgram((GLuint)oldProg);
     pBindVertexArray((GLuint)oldVao);
     pBindBuffer(GL_ARRAY_BUFFER, (GLuint)oldBuf);
-    glBindTexture(GL_TEXTURE_2D, (GLuint)oldTex);
     if (oldBlend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
     if (oldDepth) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
     if (oldSciss) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
@@ -800,6 +1015,7 @@ static HWND   g_subHwnd = NULL;                 // окно, где стоит �
 static const WCHAR* NL_ORIG_PROC = L"NL.OVL.OrigWndProc";
 static volatile LONG g_swallowVk = 0;           // нажатие этой клавиши проглочено — глотаем и отпускание
 static CRITICAL_SECTION g_agentCs;              // загрузка агента — по одному потоку
+static CRITICAL_SECTION g_slotCs;               // выдача/возврат слотов ответов агента
 
 // ------------------------- embedded Python (Ren'Py) -----------------------
 // Ren'Py — embedded Python (py2.7 у RenPy 7 / py3 у RenPy 8) внутри процесса
@@ -823,9 +1039,11 @@ static HMODULE g_py = NULL;    // python*.dll — грузится вместе 
 
 static HMODULE FindPython()
 {
-    if (g_py) return g_py;
+    HMODULE cached = (HMODULE)InterlockedCompareExchangePointer((PVOID*)&g_py, NULL, NULL);
+    if (cached) return cached;
     // Имя модуля у разных сборок разное: python39.dll, libpython3.12.dll
-    // (RenPy 8.5), python27.dll (RenPy 7). Ищем по подстроке "python".
+    // (RenPy 8.5), python27.dll (RenPy 7). Ищем по подстроке "python" и
+    // проверяем наличие обязательных экспортов (отсекаем заглушку python3.dll).
     HMODULE mods[512]; DWORD need = 0;
     if (!EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &need))
         return NULL;
@@ -842,10 +1060,17 @@ static HMODULE FindPython()
             low[j] = (WCHAR)tolower(base[j]);
         low[j] = 0;
         if (wcsstr(low, L"python") && wcsstr(low, L".dll")
-            && !wcsstr(low, L"librenpython"))   // librenpython — не интерпретатор
+            && !wcsstr(low, L"librenpython")    // librenpython — не интерпретатор
+            && lstrcmpW(low, L"python3.dll") != 0)
         {
-            g_py = mods[i];
-            return g_py;
+            if (GetProcAddress(mods[i], "Py_IsInitialized")
+                && GetProcAddress(mods[i], "PyGILState_Ensure")
+                && GetProcAddress(mods[i], "PyGILState_Release")
+                && GetProcAddress(mods[i], "PyRun_SimpleString"))
+            {
+                InterlockedExchangePointer((PVOID*)&g_py, mods[i]);
+                return mods[i];
+            }
         }
     }
     return NULL;
@@ -855,10 +1080,14 @@ static HMODULE FindPython()
 /// Только для потокобезопасных мелочей: состояние игры меняет агент.
 static int RunPython(const char* code)
 {
+    if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0)
+        return PYRC_NOT_READY;
+
     HMODULE py = FindPython();
     if (!py) return PYRC_NO_PYTHON;
 
     typedef int   (*PFN_IsInit)();
+    typedef int   (*PFN_IsFin)();
     typedef int   (*PFN_Ensure)();
     typedef void  (*PFN_Release)(int);
     typedef int   (*PFN_RunStr)(const char*);
@@ -868,8 +1097,13 @@ static int RunPython(const char* code)
     PFN_Release release = (PFN_Release)GetProcAddress(py, "PyGILState_Release");
     PFN_RunStr  run     = (PFN_RunStr) GetProcAddress(py, "PyRun_SimpleString");
     if (!isInit || !ensure || !release || !run) return PYRC_NO_SYMBOLS;
-    // GIL до инициализации интерпретатора брать нельзя — процесс упадёт.
+    // GIL до инициализации или во время финализации интерпретатора брать нельзя — процесс упадёт.
     if (!isInit()) return PYRC_NOT_READY;
+    PFN_IsFin isFin = (PFN_IsFin)GetProcAddress(py, "Py_IsFinalizing");
+    if (!isFin) isFin = (PFN_IsFin)GetProcAddress(py, "_Py_IsFinalizing");
+    if (isFin && isFin()) return PYRC_NOT_READY;
+    if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0)
+        return PYRC_NOT_READY;
 
     int state = ensure();
     int rc = run(code);
@@ -925,9 +1159,9 @@ static const char* PY_LOADER =
 /// Загружает агента в игру, если его там ещё нет. 0 — агент на месте, иначе PYRC_*.
 static int AgentEnsure()
 {
-    WCHAR path[MAX_PATH + 16];
-    lstrcpyW(path, g_dllDir);
-    lstrcatW(path, L"nl_agent.py");
+    WCHAR path[MAX_PATH];
+    int pathLen = swprintf_s(path, MAX_PATH, L"%s%s", g_dllDir, L"nl_agent.py");
+    if (pathLen <= 0 || pathLen >= MAX_PATH) return PYRC_NO_AGENT;
     if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return PYRC_NO_AGENT;
 
     char utf8[MAX_PATH * 4];
@@ -941,13 +1175,24 @@ static int AgentEnsure()
 
     InterlockedExchange(&status, 0);
     size_t pos = strlen(PY_LOADER);
+    if (pos + 64 + (size_t)(n - 1) * 2 + 64 >= sizeof stmt)
+    {
+        LeaveCriticalSection(&g_agentCs);
+        return PYRC_NO_AGENT;
+    }
     memcpy(stmt, PY_LOADER, pos);
-    pos += _snprintf_s(stmt + pos, sizeof stmt - pos, _TRUNCATE, "_nl_load('");
+    int added = _snprintf_s(stmt + pos, sizeof stmt - pos, _TRUNCATE, "_nl_load('");
+    if (added < 0)
+    {
+        LeaveCriticalSection(&g_agentCs);
+        return PYRC_EXCEPTION;
+    }
+    pos += (size_t)added;
     char* end = AppendHex(stmt + pos, utf8, (size_t)n - 1);
-    _snprintf_s(end, sizeof stmt - (end - stmt), _TRUNCATE, "', %llu)\ndel _nl_load\n",
+    _snprintf_s(end, sizeof stmt - (size_t)(end - stmt), _TRUNCATE, "', %llu)\ndel _nl_load\n",
                 (unsigned long long)(uintptr_t)&status);
     int rc = RunPython(stmt);
-    LONG st = status;
+    LONG st = InterlockedCompareExchange(&status, 0, 0);
     LeaveCriticalSection(&g_agentCs);
 
     if (rc == PYRC_EXCEPTION) return st == 1 ? 0 : PYRC_NOT_RENPY;
@@ -959,10 +1204,66 @@ static int AgentEnsure()
 }
 
 // Слоты ответов: агент пишет в них через ctypes, когда команда выполнена.
+// Состояния inUse: 0 — свободен, 1 — занят активным вызовом, 2 — брошен по таймауту
+// (не переиспользуется, пока Python не выставит done == 1, чтобы запоздалый ответ
+// не перезаписал чужой активный слот).
 #define AGENT_TEXT_CAP 16384
-struct PySlot { volatile LONG done; volatile LONG result; char text[AGENT_TEXT_CAP]; };
-static PySlot g_pySlots[16];
-static volatile LONG g_pySeq = 0;
+#define PY_SLOT_COUNT  16
+struct PySlot
+{
+    volatile LONG inUse;
+    volatile LONG gen;
+    volatile LONG done;
+    volatile LONG result;
+    char text[AGENT_TEXT_CAP];
+};
+static PySlot g_pySlots[PY_SLOT_COUNT];
+static LONG   g_pyNextIdx = 0;
+
+static PySlot* AcquirePySlot(LONG* outGen)
+{
+    EnterCriticalSection(&g_slotCs);
+    // Сначала освобождаем брошенные слоты, в которые Python уже успел дописать ответ.
+    for (int i = 0; i < PY_SLOT_COUNT; i++)
+    {
+        if (g_pySlots[i].inUse == 2 && InterlockedCompareExchange(&g_pySlots[i].done, 0, 0) == 1)
+            g_pySlots[i].inUse = 0;
+    }
+
+    PySlot* picked = NULL;
+    for (int k = 0; k < PY_SLOT_COUNT; k++)
+    {
+        int idx = (g_pyNextIdx + k) % PY_SLOT_COUNT;
+        if (g_pySlots[idx].inUse == 0)
+        {
+            g_pyNextIdx = (idx + 1) % PY_SLOT_COUNT;
+            picked = &g_pySlots[idx];
+            picked->inUse = 1;
+            picked->gen++;
+            if (outGen) *outGen = picked->gen;
+            InterlockedExchange(&picked->done, 0);
+            InterlockedExchange(&picked->result, 0);
+            picked->text[0] = 0;
+            break;
+        }
+    }
+    LeaveCriticalSection(&g_slotCs);
+    return picked;
+}
+
+static void ReleasePySlot(PySlot* s, LONG expectedGen, bool abandoned)
+{
+    if (!s) return;
+    EnterCriticalSection(&g_slotCs);
+    if (s->gen == expectedGen)
+    {
+        if (abandoned && InterlockedCompareExchange(&s->done, 0, 0) == 0)
+            s->inUse = 2; // ждём, пока Python допишет ответ
+        else
+            s->inUse = 0;
+    }
+    LeaveCriticalSection(&g_slotCs);
+}
 
 /// Кладёт команду в очередь агента; её выполнит главный поток Ren'Py.
 /// kind: "py" — Python-код, "cmd" — команда агента (menu, state, set, do).
@@ -972,43 +1273,73 @@ static int AgentCall(const char* kind, const char* payload, DWORD timeoutMs,
                      char* reply, int replyCap)
 {
     if (reply && replyCap > 0) reply[0] = 0;
+    if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0) return PYRC_NOT_READY;
     int rc = AgentEnsure();
     if (rc != 0) return rc;
 
     PySlot* s = NULL;
+    LONG slotGen = 0;
     if (timeoutMs)
     {
-        s = &g_pySlots[(InterlockedIncrement(&g_pySeq) - 1) & 15];
-        InterlockedExchange(&s->done, 0);
-        InterlockedExchange(&s->result, 0);
-        s->text[0] = 0;
+        s = AcquirePySlot(&slotGen);
+        if (!s) return PYRC_TIMEOUT;
     }
 
     size_t len = strlen(payload);
     size_t cap = len * 2 + 320;
     char* stmt = (char*)HeapAlloc(GetProcessHeap(), 0, cap);
-    if (!stmt) return PYRC_EXCEPTION;
+    if (!stmt)
+    {
+        ReleasePySlot(s, slotGen, false);
+        return PYRC_EXCEPTION;
+    }
     int pos = _snprintf_s(stmt, cap, _TRUNCATE,
         "import sys, binascii\nsys.modules['_nl'].q.append(('%s', binascii.unhexlify('", kind);
+    if (pos < 0 || (size_t)pos + len * 2 + 128 >= cap)
+    {
+        HeapFree(GetProcessHeap(), 0, stmt);
+        ReleasePySlot(s, slotGen, false);
+        return PYRC_EXCEPTION;
+    }
     char* end = AppendHex(stmt + pos, payload, len);
-    _snprintf_s(end, cap - (end - stmt), _TRUNCATE, "'), %llu, %llu, %llu, %d))\n",
+    _snprintf_s(end, cap - (size_t)(end - stmt), _TRUNCATE, "'), %llu, %llu, %llu, %d))\n",
                 (unsigned long long)(uintptr_t)(s ? &s->done : NULL),
                 (unsigned long long)(uintptr_t)(s ? &s->result : NULL),
                 (unsigned long long)(uintptr_t)(s ? s->text : NULL),
                 s ? AGENT_TEXT_CAP : 0);
     rc = RunPython(stmt);
     HeapFree(GetProcessHeap(), 0, stmt);
-    if (rc != 0) return PYRC_NOT_RENPY;
+    if (rc != 0)
+    {
+        ReleasePySlot(s, slotGen, false);
+        return PYRC_NOT_RENPY;
+    }
     if (!s) return 0;
 
     ULONGLONG t0 = GetTickCount64();
-    while (!s->done)
+    while (InterlockedCompareExchange(&s->done, 0, 0) == 0)
     {
-        if (GetTickCount64() - t0 > timeoutMs) return PYRC_TIMEOUT;
-        Sleep(15);
+        if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0
+            || GetTickCount64() - t0 > timeoutMs)
+        {
+            ReleasePySlot(s, slotGen, true);
+            return PYRC_TIMEOUT;
+        }
+        if (g_stopEvent)
+        {
+            if (WaitForSingleObject(g_stopEvent, 15) != WAIT_TIMEOUT)
+            {
+                ReleasePySlot(s, slotGen, true);
+                return PYRC_TIMEOUT;
+            }
+        }
+        else
+            Sleep(15);
     }
     if (reply && replyCap > 0) lstrcpynA(reply, s->text, replyCap);
-    return (int)s->result;
+    int res = (int)InterlockedCompareExchange(&s->result, 0, 0);
+    ReleasePySlot(s, slotGen, false);
+    return res;
 }
 
 // Разбудить event-driven игру: Win32-kick + Python REDRAW (Ren'Py).
@@ -1017,12 +1348,21 @@ static int AgentCall(const char* kind, const char* payload, DWORD timeoutMs,
 static void WakeGame()
 {
     KickWindow();
-    if (g_isRenPy == 1)
+    if (InterlockedCompareExchange(&g_isRenPy, 0, 0) == 1)
     {
         const char* wake =
-            "import renpy,pygame\n"
-            "renpy.game.interface.force_redraw=True\n"
-            "pygame.event.post(renpy.game.interface.redraw_event)\n";
+            "import renpy\n"
+            "_nl_if = getattr(renpy.game, 'interface', None)\n"
+            "if _nl_if is not None:\n"
+            "    _nl_if.force_redraw = True\n"
+            "    _nl_ev = getattr(_nl_if, 'redraw_event', None)\n"
+            "    if _nl_ev is not None:\n"
+            "        try:\n"
+            "            import pygame_sdl2 as _nl_pg\n"
+            "        except ImportError:\n"
+            "            import pygame as _nl_pg\n"
+            "        _nl_pg.event.post(_nl_ev)\n"
+            "del _nl_if\n";
         RunPython(wake);
     }
 }
@@ -1127,7 +1467,7 @@ static LRESULT CALLBACK GameWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         // Окно уничтожается — возвращаем процедуру игры, новое окно подхватим заново.
         if (orig) SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)orig);
         RemovePropW(h, NL_ORIG_PROC);
-        if (g_subHwnd == h) g_subHwnd = NULL;
+        InterlockedCompareExchangePointer((PVOID*)&g_subHwnd, NULL, h);
     }
     else if (FilterInput(msg, wp, lp))
         return 0;
@@ -1148,7 +1488,17 @@ static void EnsureSubclass()
     LONG_PTR prev = SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)GameWndProc);
     if (!prev) { RemovePropW(w, NL_ORIG_PROC); return; }
     if (prev != cur) SetPropW(w, NL_ORIG_PROC, (HANDLE)prev);
-    g_subHwnd = w;
+    InterlockedExchangePointer((PVOID*)&g_subHwnd, w);
+}
+
+static void RemoveSubclass()
+{
+    HWND h = (HWND)InterlockedExchangePointer((PVOID*)&g_subHwnd, NULL);
+    if (!h || !IsWindow(h)) return;
+    WNDPROC orig = (WNDPROC)GetPropW(h, NL_ORIG_PROC);
+    if (orig && GetWindowLongPtrW(h, GWLP_WNDPROC) == (LONG_PTR)GameWndProc)
+        SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)orig);
+    RemovePropW(h, NL_ORIG_PROC);
 }
 
 /// Служебный поток: определяет Ren'Py, ставит перехват клавиш меню, загружает
@@ -1162,7 +1512,7 @@ static DWORD WINAPI AgentThread(LPVOID)
     ULONGLONG lastDetect = 0, lastSettings = 0;
     bool settingsChecked = false;
 
-    for (;;)
+    while (InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0)
     {
         ULONGLONG now = GetTickCount64();
         if (g_isRenPy < 0 && now - lastDetect >= 1000)
@@ -1173,7 +1523,7 @@ static DWORD WINAPI AgentThread(LPVOID)
         if (g_isRenPy == 1) EnsureSubclass();
 
         // Тост истёк — будим игру один раз, иначе он остался бы в последнем кадре.
-        LONG64 st = g_showTick;
+        LONG64 st = InterlockedCompareExchange64(&g_showTick, 0, 0);
         if (st && st != toastWoken && now - (ULONGLONG)st >= TOAST_SHOW_MS + 50)
         {
             toastWoken = st;
@@ -1201,7 +1551,13 @@ static DWORD WINAPI AgentThread(LPVOID)
         if (InterlockedExchange(&g_menuReq, 0) && g_isRenPy == 1)
             AgentCall("cmd", "menu", 0, NULL, 0);
 
-        Sleep(30);
+        if (g_stopEvent)
+        {
+            if (WaitForSingleObject(g_stopEvent, 30) != WAIT_TIMEOUT)
+                break;
+        }
+        else
+            Sleep(30);
     }
     return 0;
 }
@@ -1233,9 +1589,9 @@ static void D3DReleaseAll()
     InterlockedExchange(&g_d3dReady, 0);
 }
 
-static void DrawOverlayD3D(IDXGISwapChain* swap)
+static void DrawOverlayD3D(IDXGISwapChain* swap, const DXGI_SWAP_CHAIN_DESC* desc)
 {
-    if (!OverlayHasWork()) return;
+    if (!g_pixels || !OverlayHasWork() || !desc) return;
 
     // Наши ресурсы — на том же устройстве, что у этого swapchain? Потерянное
     // устройство отпускаем и начинаем заново; второе живое устройство игры
@@ -1267,32 +1623,38 @@ static void DrawOverlayD3D(IDXGISwapChain* swap)
     back->Release();
     if (FAILED(hr) || !rtv) return;
 
-    DXGI_SWAP_CHAIN_DESC sd;
-    if (FAILED(swap->GetDesc(&sd))) { rtv->Release(); return; }
-    float vw = (float)sd.BufferDesc.Width, vh = (float)sd.BufferDesc.Height;
+    float vw = (float)desc->BufferDesc.Width, vh = (float)desc->BufferDesc.Height;
 
     if (g_pixels && GetTickCount64() - (ULONGLONG)g_showTick < TOAST_SHOW_MS)
-        DrawQuadD3D(swap, rtv, g_srv, g_texW, g_texH,
-                    vw - (g_texW + 28.f), vh - (g_texH + 28.f));
+        DrawQuadD3D(rtv, g_srv, g_texW, g_texH,
+                    vw - (g_texW + 28.f), vh - (g_texH + 28.f), vw, vh);
     rtv->Release();
 }
 
 static HRESULT WINAPI HookPresent(IDXGISwapChain* swap, UINT sync, UINT flags)
 {
+    if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0)
+        return OrigPresent(swap, sync, flags);
+
     __try
     {
-        {
-            DXGI_SWAP_CHAIN_DESC d;
-            // swapchain-окно авторитетнее эвристики EnumWindows
-            if (SUCCEEDED(swap->GetDesc(&d)) && d.OutputWindow)
-                g_hwnd = d.OutputWindow;
-        }
+        HWND curHwnd = (HWND)InterlockedCompareExchangePointer((PVOID*)&g_hwnd, NULL, NULL);
+        bool needHwnd = (!curHwnd || !IsWindow(curHwnd));
         // DXGI_PRESENT_TEST — проверка состояния без вывода кадра: рисовать некуда.
-        if (!(flags & DXGI_PRESENT_TEST))
+        bool canDraw = !(flags & DXGI_PRESENT_TEST);
+        bool needShot = canDraw && (InterlockedCompareExchange(&g_shotReq, 0, 0) != 0);
+        bool needToast = canDraw && OverlayHasWork();
+
+        DXGI_SWAP_CHAIN_DESC desc = {};
+        bool hasDesc = false;
+        if (needHwnd || needShot || needToast)
         {
-            if (g_shotReq) CaptureD3D(swap);
-            DrawOverlayD3D(swap);
+            hasDesc = SUCCEEDED(swap->GetDesc(&desc));
+            if (hasDesc && desc.OutputWindow)
+                InterlockedExchangePointer((PVOID*)&g_hwnd, desc.OutputWindow);
         }
+        if (needShot) CaptureD3D(swap);
+        if (needToast && hasDesc) DrawOverlayD3D(swap, &desc);
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { }
     return OrigPresent(swap, sync, flags);
@@ -1321,7 +1683,7 @@ static HGLRC g_glCtx = NULL;   // контекст, в котором созда
 
 static void DrawOverlayGL()
 {
-    if (!OverlayHasWork()) return;
+    if (!g_pixels || !OverlayHasWork()) return;
     HGLRC ctx = wglGetCurrentContext();
     if (!ctx) return;
     if (ctx != g_glCtx)
@@ -1336,19 +1698,48 @@ static void DrawOverlayGL()
         g_glCtx = ctx;
     }
 
+    // Инициализируем указатели GL 3.x заранее, чтобы pActiveTexture/pBindBuffer
+    // были доступны уже при создании текстуры.
+    GLModernInit();
+
     if (!g_glTex)
     {
+        GLint oldActiveTex = GL_TEXTURE0, oldTex = 0;
+        GLint oldRowLen = 0, oldSkipPix = 0, oldSkipRows = 0, oldAlign = 4, oldPbo = 0;
+        if (pActiveTexture)
+        {
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &oldActiveTex);
+            pActiveTexture(GL_TEXTURE0);
+        }
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &oldTex);
+        glGetIntegerv(GL_UNPACK_ROW_LENGTH, &oldRowLen);
+        glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &oldSkipPix);
+        glGetIntegerv(GL_UNPACK_SKIP_ROWS, &oldSkipRows);
+        glGetIntegerv(GL_UNPACK_ALIGNMENT, &oldAlign);
+        if (pBindBuffer) glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &oldPbo);
+
         glGenTextures(1, &g_glTex);
+        if (g_glTex)
+        {
+            glBindTexture(GL_TEXTURE_2D, g_glTex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            GLResetUnpack();
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, g_texW, g_texH, 0,
+                         GL_BGRA, GL_UNSIGNED_BYTE, g_pixels);
+            InterlockedExchange(&g_glReady, 1);
+        }
+
+        if (pBindBuffer) pBindBuffer(GL_PIXEL_UNPACK_BUFFER, (GLuint)oldPbo);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, oldRowLen);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS, oldSkipPix);
+        glPixelStorei(GL_UNPACK_SKIP_ROWS, oldSkipRows);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, oldAlign);
+        glBindTexture(GL_TEXTURE_2D, (GLuint)oldTex);
+        if (pActiveTexture) pActiveTexture((GLenum)oldActiveTex);
         if (!g_glTex) return;
-        glBindTexture(GL_TEXTURE_2D, g_glTex);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
-        GLResetUnpack();
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, g_texW, g_texH, 0,
-                     GL_BGRA, GL_UNSIGNED_BYTE, g_pixels);
-        InterlockedExchange(&g_glReady, 1);
     }
 
     GLint vp[4];
@@ -1363,14 +1754,19 @@ static void DrawOverlayGL()
 
 static BOOL WINAPI HookWglSwap(HDC hdc)
 {
+    if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0)
+        return OrigWglSwap(hdc);
+
     __try
     {
+        HWND curHwnd = (HWND)InterlockedCompareExchangePointer((PVOID*)&g_hwnd, NULL, NULL);
+        if (!curHwnd || !IsWindow(curHwnd))
         {
             // DC окна авторитетнее эвристики EnumWindows
             HWND w = WindowFromDC(hdc);
-            if (w) g_hwnd = w;
+            if (w) InterlockedExchangePointer((PVOID*)&g_hwnd, w);
         }
-        if (g_shotReq) CaptureGL(hdc);
+        if (InterlockedCompareExchange(&g_shotReq, 0, 0) != 0) CaptureGL(hdc);
         DrawOverlayGL();
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { }
@@ -1450,33 +1846,199 @@ static int InstallGLHook()
 
 // ------------------------- IPC: named pipe -------------------------
 
-static void PipeReply(HANDLE pipe, const char* text)
+static bool HasDotDotSegment(const WCHAR* path)
 {
-    DWORD wn;
-    WriteFile(pipe, text, (DWORD)strlen(text), &wn, NULL);
+    const WCHAR* p = path;
+    while (*p)
+    {
+        while (*p == L'\\' || *p == L'/') p++;
+        const WCHAR* start = p;
+        while (*p && *p != L'\\' && *p != L'/') p++;
+        size_t segLen = (size_t)(p - start);
+        if (segLen == 2 && start[0] == L'.' && start[1] == L'.')
+            return true;
+    }
+    return false;
+}
+
+static bool EndsWithPng(const WCHAR* path)
+{
+    size_t len = wcslen(path);
+    return len >= 5 && _wcsicmp(path + len - 4, L".png") == 0;
+}
+
+/// Проверяет, что путь скриншота валиден: без сегментов "..", оканчивается
+/// на ".png" и после канонизации лежит строго внутри <папка_лаунчера>\screenshots\.
+static bool ValidateShotPath(const WCHAR* rawPath, WCHAR* outCanon, size_t outCap)
+{
+    if (!rawPath || !rawPath[0] || !outCanon || outCap < MAX_PATH) return false;
+    if (rawPath[0] == L'\\' && rawPath[1] == L'\\') return false; // UNC / device path
+    if (rawPath[0] && rawPath[1] && wcschr(rawPath + 2, L':') != nullptr) return false; // ADS
+    if (HasDotDotSegment(rawPath)) return false;
+    if (!EndsWithPng(rawPath)) return false;
+
+    // Разрешённый каталог: <родитель папки overlay>\screenshots\ .
+    WCHAR parent[MAX_PATH];
+    if (wcscpy_s(parent, MAX_PATH, g_dllDir) != 0) return false;
+    size_t plen = wcslen(parent);
+    while (plen > 0 && (parent[plen - 1] == L'\\' || parent[plen - 1] == L'/'))
+        parent[--plen] = 0;
+    while (plen > 0 && parent[plen - 1] != L'\\' && parent[plen - 1] != L'/')
+        parent[--plen] = 0;
+    while (plen > 0 && (parent[plen - 1] == L'\\' || parent[plen - 1] == L'/'))
+        parent[--plen] = 0;
+    if (plen == 0) return false;
+
+    WCHAR rawRoot[MAX_PATH];
+    int rn = swprintf_s(rawRoot, MAX_PATH, L"%s\\screenshots\\", parent);
+    if (rn <= 0 || rn >= MAX_PATH) return false;
+
+    WCHAR allowedRoot[MAX_PATH];
+    DWORD rlen = GetFullPathNameW(rawRoot, MAX_PATH, allowedRoot, nullptr);
+    if (rlen == 0 || rlen >= MAX_PATH - 1) return false;
+    if (allowedRoot[rlen - 1] != L'\\')
+    {
+        allowedRoot[rlen++] = L'\\';
+        allowedRoot[rlen] = 0;
+    }
+
+    DWORD clen = GetFullPathNameW(rawPath, (DWORD)outCap, outCanon, nullptr);
+    if (clen == 0 || clen >= outCap) return false;
+    if (!EndsWithPng(outCanon)) return false;
+    if (clen <= rlen || _wcsnicmp(outCanon, allowedRoot, rlen) != 0) return false;
+    return true;
+}
+
+static HANDLE CreateOverlayPipe(const WCHAR* wname, DWORD outBufSize, DWORD inBufSize)
+{
+    SECURITY_ATTRIBUTES sa = {};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = FALSE;
+    // Явный DACL: полный доступ только текущему владельцу (OW) и SYSTEM (SY).
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:P(A;;GA;;;OW)(A;;GA;;;SY)", SDDL_REVISION_1,
+            &sa.lpSecurityDescriptor, NULL))
+    {
+        return INVALID_HANDLE_VALUE;
+    }
+
+    HANDLE pipe = CreateNamedPipeW(wname,
+        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        1, outBufSize, inBufSize, 0, &sa);
+    LocalFree(sa.lpSecurityDescriptor);
+    return pipe;
+}
+
+static bool PipeWaitOverlapped(HANDLE pipe, OVERLAPPED* ov, DWORD* transferred, DWORD timeoutMs)
+{
+    HANDLE waits[2] = { g_stopEvent, ov->hEvent };
+    DWORD wr = WaitForMultipleObjects(2, waits, FALSE, timeoutMs);
+    if (wr == WAIT_OBJECT_0 + 1)
+        return GetOverlappedResult(pipe, ov, transferred, FALSE) != FALSE;
+    CancelIo(pipe);
+    DWORD dummy = 0;
+    GetOverlappedResult(pipe, ov, &dummy, TRUE);
+    return false;
+}
+
+static bool PipeRead(HANDLE pipe, HANDLE ioEvent, char* buf, DWORD cap, DWORD* outBytes)
+{
+    *outBytes = 0;
+    OVERLAPPED ov = {};
+    ov.hEvent = ioEvent;
+    ResetEvent(ioEvent);
+    if (ReadFile(pipe, buf, cap, outBytes, &ov))
+        return *outBytes > 0;
+    if (GetLastError() != ERROR_IO_PENDING)
+        return false;
+    return PipeWaitOverlapped(pipe, &ov, outBytes, INFINITE) && *outBytes > 0;
+}
+
+static void PipeReply(HANDLE pipe, HANDLE ioEvent, const char* text)
+{
+    DWORD wn = 0;
+    DWORD len = (DWORD)strlen(text);
+    OVERLAPPED ov = {};
+    ov.hEvent = ioEvent;
+    ResetEvent(ioEvent);
+    if (!WriteFile(pipe, text, len, &wn, &ov) && GetLastError() == ERROR_IO_PENDING)
+        PipeWaitOverlapped(pipe, &ov, &wn, 2000);
 }
 
 static DWORD WINAPI PipeServer(LPVOID)
 {
-    char name[64];
-    wsprintfA(name, "\\\\.\\pipe\\NL.OVL.%u", GetCurrentProcessId());
+    WCHAR wname[64];
+    swprintf_s(wname, 64, L"\\\\.\\pipe\\NL.OVL.%u", GetCurrentProcessId());
+
+    HANDLE ioEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!ioEvent) return 0;
 
     static char buf[32768];                       // команда лаунчера
     static char text[AGENT_TEXT_CAP];             // ответ агента
     static char reply[AGENT_TEXT_CAP + 64];
 
-    for (;;)
+    HANDLE pipe = INVALID_HANDLE_VALUE;
+
+    while (InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0)
     {
-        HANDLE pipe = CreateNamedPipeA(name,
-            PIPE_ACCESS_DUPLEX,                    // клиент пишет — мы отвечаем
-            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
-            1, sizeof reply, sizeof buf, 0, NULL);
-        if (pipe == INVALID_HANDLE_VALUE) { Sleep(1000); continue; }
+        // Удерживаем один экземпляр канала (FILE_FLAG_FIRST_PIPE_INSTANCE) между клиентами,
+        // исключая окно для Pipe Squatting при пересоздании.
+        if (pipe == INVALID_HANDLE_VALUE)
+        {
+            pipe = CreateOverlayPipe(wname, sizeof reply, sizeof buf);
+            if (pipe == INVALID_HANDLE_VALUE)
+            {
+                if (WaitForSingleObject(g_stopEvent, 1000) != WAIT_TIMEOUT) break;
+                continue;
+            }
+        }
 
-        ConnectNamedPipe(pipe, NULL); // ждём клиента лаунчера
+        OVERLAPPED ov = {};
+        ov.hEvent = ioEvent;
+        ResetEvent(ioEvent);
+        BOOL connected = ConnectNamedPipe(pipe, &ov); // ждём клиента лаунчера
+        if (!connected)
+        {
+            DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING)
+            {
+                DWORD dummy = 0;
+                connected = PipeWaitOverlapped(pipe, &ov, &dummy, INFINITE);
+            }
+            else if (err == ERROR_PIPE_CONNECTED)
+            {
+                connected = TRUE;
+            }
+            else
+            {
+                CloseHandle(pipe);
+                pipe = INVALID_HANDLE_VALUE;
+                continue;
+            }
+        }
+        if (!connected || InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0)
+        {
+            if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0) break;
+            DisconnectNamedPipe(pipe);
+            continue;
+        }
 
-        DWORD n;
-        while (ReadFile(pipe, buf, sizeof buf - 1, &n, NULL) && n > 0)
+        // Запоминаем PID подключившегося лаунчера для адресного AllowSetForegroundWindow в агенте.
+        ULONG clientPid = 0;
+        if (GetNamedPipeClientProcessId(pipe, &clientPid) && clientPid != 0)
+        {
+            if ((ULONG)InterlockedExchange(&g_launcherPid, (LONG)clientPid) != clientPid)
+            {
+                WCHAR pidBuf[16];
+                if (swprintf_s(pidBuf, 16, L"%lu", clientPid) > 0)
+                    SetEnvironmentVariableW(L"NL_LAUNCHER_PID", pidBuf);
+            }
+        }
+
+        DWORD n = 0;
+        while (InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0
+               && PipeRead(pipe, ioEvent, buf, sizeof buf - 1, &n))
         {
             buf[n] = 0;
             if (n >= 6 && memcmp(buf, "STATUS", 6) == 0)
@@ -1484,7 +2046,7 @@ static DWORD WINAPI PipeServer(LPVOID)
                 // Диагностика: Ren'Py ли игра, перехвачен ли ввод, загружен ли агент.
                 wsprintfA(reply, "OK renpy=%d input=%d agent=%d",
                           (int)g_isRenPy, g_subHwnd ? 1 : 0, (int)g_agentLoaded);
-                PipeReply(pipe, reply);
+                PipeReply(pipe, ioEvent, reply);
             }
             else if (n >= 4 && memcmp(buf, "SHOW", 4) == 0)
             {
@@ -1499,83 +2061,131 @@ static DWORD WINAPI PipeServer(LPVOID)
                     && vk > 0 && vk < 0xFF && mods >= 0 && mods <= 7)
                 {
                     InterlockedExchange(&g_menuKey, vk | (mods << 16));
-                    PipeReply(pipe, "OK");
+                    PipeReply(pipe, ioEvent, "OK");
                 }
-                else PipeReply(pipe, "ERR:keys");
+                else PipeReply(pipe, ioEvent, "ERR:keys");
             }
-            else if ((n > 6 && memcmp(buf, "AGENT ", 6) == 0)
-                  || (n > 6 && memcmp(buf, "CHEAT ", 6) == 0))
+            else if (n > 6 && memcmp(buf, "AGENT ", 6) == 0)
             {
-                // AGENT <команда> — команда агенту (state, set, do, menu);
-                // CHEAT <код> — Python-код. Обе выполняет главный поток игры.
-                bool cmd = buf[0] == 'A';
-                int rc = AgentCall(cmd ? "cmd" : "py", buf + 6, cmd ? 5000 : 3000,
-                                   text, sizeof text);
+                // AGENT <команда> — команда агенту (state, set, do, menu, info, line, choices, vars).
+                int rc = AgentCall("cmd", buf + 6, 5000, text, sizeof text);
                 if (rc < 0) wsprintfA(reply, "ERR:%d", rc);
-                else if (cmd) _snprintf_s(reply, sizeof reply, _TRUNCATE, "OK %d %s", rc, text);
-                else if (text[0]) _snprintf_s(reply, sizeof reply, _TRUNCATE, "OK %s", text);
-                else lstrcpyA(reply, "OK");
-                PipeReply(pipe, reply);
-                if (!cmd) WakeGame();
+                else _snprintf_s(reply, sizeof reply, _TRUNCATE, "OK %d %s", rc, text);
+                PipeReply(pipe, ioEvent, reply);
             }
             else if (n > 5 && memcmp(buf, "SHOT ", 5) == 0)
             {
-                // Путь в UTF-8 — конвертим в wide и ждём захват до 3 сек.
-                MultiByteToWideChar(CP_UTF8, 0, buf + 5, -1,
-                                    g_shotPath, MAX_PATH);
-                InterlockedExchange(&g_shotDone, 0);
-                InterlockedExchange(&g_shotReq, 1);
+                // Путь в UTF-8 — валидируем длину, расширение .png, отсутствие ".." и каталог screenshots\.
+                WCHAR tmpPath[MAX_PATH];
+                WCHAR canonPath[MAX_PATH];
+                int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                               buf + 5, -1, tmpPath, MAX_PATH);
+                if (wlen <= 1 || wlen > MAX_PATH)
+                {
+                    PipeReply(pipe, ioEvent, "ERR");
+                    continue;
+                }
+                tmpPath[wlen - 1] = 0;
+                if (!ValidateShotPath(tmpPath, canonPath, MAX_PATH))
+                {
+                    PipeReply(pipe, ioEvent, "ERR");
+                    continue;
+                }
+
+                bool accepted = false;
+                EnterCriticalSection(&g_shotCs);
+                if (!g_shotBusy)
+                {
+                    g_shotBusy = true;
+                    wcscpy_s(g_shotPath, MAX_PATH, canonPath);
+                    InterlockedExchange(&g_shotOk, 0);
+                    ResetEvent(g_shotDoneEvent);
+                    InterlockedExchange(&g_shotReq, 1);
+                    accepted = true;
+                }
+                LeaveCriticalSection(&g_shotCs);
+
+                if (!accepted)
+                {
+                    PipeReply(pipe, ioEvent, "ERR");
+                    continue;
+                }
+
                 WakeGame();            // форсировать свежий Present
 
-                ULONGLONG t0 = GetTickCount64();
-                while (!g_shotDone && GetTickCount64() - t0 < 3000)
-                    Sleep(10);
-                // Кадра не было (игра свёрнута, спит или висит) — снимаем запрос,
-                // иначе он сработал бы «задним числом» на первом кадре после пробуждения.
-                if (!g_shotDone) InterlockedExchange(&g_shotReq, 0);
-
-                PipeReply(pipe, (g_shotDone && g_shotOk) ? "OK" : "ERR");
+                HANDLE waits[2] = { g_shotDoneEvent, g_stopEvent };
+                DWORD wr = WaitForMultipleObjects(2, waits, FALSE, 3000);
+                if (wr == WAIT_OBJECT_0)
+                {
+                    PipeReply(pipe, ioEvent,
+                              InterlockedCompareExchange(&g_shotOk, 0, 0) ? "OK" : "ERR");
+                }
+                else
+                {
+                    // Кадра не было или сохранение не успело: если рендер ещё не забрал запрос,
+                    // снимаем g_shotReq и сбрасываем g_shotBusy; иначе ждём завершения в ShotThread.
+                    EnterCriticalSection(&g_shotCs);
+                    if (InterlockedExchange(&g_shotReq, 0) == 1)
+                        g_shotBusy = false;
+                    LeaveCriticalSection(&g_shotCs);
+                    if (wr == WAIT_OBJECT_0 + 1) break;
+                    PipeReply(pipe, ioEvent, "ERR");
+                }
             }
             else
             {
                 // Неизвестная команда: отвечаем, иначе клиент ждал бы ответа вечно
                 // и держал единственный экземпляр pipe.
-                PipeReply(pipe, "ERR:unknown");
+                PipeReply(pipe, ioEvent, "ERR:unknown");
             }
         }
-        FlushFileBuffers(pipe);
+        if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0)
+            FlushFileBuffers(pipe);
         DisconnectNamedPipe(pipe);
-        CloseHandle(pipe);
     }
+
+    if (pipe != INVALID_HANDLE_VALUE) CloseHandle(pipe);
+    CloseHandle(ioEvent);
     return 0;
 }
 
 // ------------------------- вход -------------------------
 
-static DWORD WINAPI Worker(LPVOID param)
+static DWORD WINAPI Worker(LPVOID)
 {
-    HMODULE self = (HMODULE)param;
-
     Gdiplus::GdiplusStartupInput gsi;
-    if (Gdiplus::GdiplusStartup(&g_gdip, &gsi, NULL) != Gdiplus::Ok)
+    if (Gdiplus::GdiplusStartup(&g_gdip, &gsi, NULL) == Gdiplus::Ok)
+    {
+        InitPngClsid();
+        // Отсутствие toast.png не критично — пропускаем только отрисовку тоста.
+        LoadToastPixels();
+    }
+    else
+    {
+        g_gdip = 0;
+    }
+
+    if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0)
         return 0;
-    if (LoadToastPixels() != 0)
-        return 0; // без спрайта оверлей бессмыслен — завершаем поток молча
 
-    InitializeCriticalSection(&g_agentCs);
+    if (MH_Initialize() == MH_OK)
+    {
+        InterlockedExchange(&g_mhInitialized, 1);
+        InstallD3DHook();
+        InstallGLHook();
+    }
 
-    MH_Initialize();
-    InstallD3DHook();
-    InstallGLHook();
+    if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0)
+        return 0;
 
-    HANDLE at = CreateThread(NULL, 0, AgentThread, NULL, 0, NULL);
-    if (at) CloseHandle(at);
+    g_shotThread = CreateThread(NULL, 0, ShotThread, NULL, 0, NULL);
+    g_agentThread = CreateThread(NULL, 0, AgentThread, NULL, 0, NULL);
 
-    PipeServer(NULL); // блокируется до конца процесса
+    PipeServer(NULL); // блокируется до g_stopEvent / конца процесса
     return 0;
 }
 
-BOOL WINAPI DllMain(HMODULE h, DWORD reason, LPVOID)
+BOOL WINAPI DllMain(HMODULE h, DWORD reason, LPVOID lpvReserved)
 {
     if (reason == DLL_PROCESS_ATTACH)
     {
@@ -1587,8 +2197,85 @@ BOOL WINAPI DllMain(HMODULE h, DWORD reason, LPVOID)
             while (s > g_dllDir && s[-1] != L'\\') s--;
             *s = 0;
         }
-        HANDLE t = CreateThread(NULL, 0, Worker, h, 0, NULL);
-        if (t) CloseHandle(t);
+        InitializeCriticalSection(&g_agentCs);
+        InitializeCriticalSection(&g_shotCs);
+        InitializeCriticalSection(&g_slotCs);
+        g_csReady = true;
+
+        g_stopEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+        g_shotWakeEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+        g_shotDoneEvent = CreateEventW(NULL, TRUE, TRUE, NULL);
+        if (g_stopEvent && g_shotWakeEvent && g_shotDoneEvent)
+            g_workerThread = CreateThread(NULL, 0, Worker, h, 0, NULL);
+    }
+    else if (reason == DLL_PROCESS_DETACH)
+    {
+        InterlockedExchange(&g_shuttingDown, 1);
+        if (g_stopEvent) SetEvent(g_stopEvent);
+        if (g_shotWakeEvent) SetEvent(g_shotWakeEvent);
+        if (g_shotDoneEvent) SetEvent(g_shotDoneEvent);
+
+        // Процесс завершается ОС: не ждём фоновые потоки под Loader Lock.
+        if (lpvReserved != NULL)
+            return TRUE;
+
+        // Динамическая выгрузка (FreeLibrary): ждём потоки с ограниченным таймаутом.
+        bool allExited = true;
+        if (g_workerThread)
+        {
+            if (WaitForSingleObject(g_workerThread, 1000) != WAIT_OBJECT_0)
+                allExited = false;
+            CloseHandle(g_workerThread);
+            g_workerThread = NULL;
+        }
+        HANDLE subThreads[2];
+        DWORD nSub = 0;
+        if (g_agentThread) subThreads[nSub++] = g_agentThread;
+        if (g_shotThread)  subThreads[nSub++] = g_shotThread;
+        if (nSub > 0)
+        {
+            if (WaitForMultipleObjects(nSub, subThreads, TRUE, 1000) != WAIT_OBJECT_0)
+                allExited = false;
+            if (g_agentThread) { CloseHandle(g_agentThread); g_agentThread = NULL; }
+            if (g_shotThread)  { CloseHandle(g_shotThread);  g_shotThread  = NULL; }
+        }
+
+        RemoveSubclass();
+
+        if (InterlockedExchange(&g_mhInitialized, 0))
+        {
+            MH_DisableHook(MH_ALL_HOOKS);
+            MH_Uninitialize();
+        }
+
+        D3DReleaseAll();
+
+        if (g_pixels)
+        {
+            HeapFree(GetProcessHeap(), 0, g_pixels);
+            g_pixels = nullptr;
+            g_texW = g_texH = 0;
+        }
+
+        if (g_gdip)
+        {
+            Gdiplus::GdiplusShutdown(g_gdip);
+            g_gdip = 0;
+        }
+
+        if (allExited)
+        {
+            if (g_stopEvent)     { CloseHandle(g_stopEvent);     g_stopEvent = NULL; }
+            if (g_shotWakeEvent) { CloseHandle(g_shotWakeEvent); g_shotWakeEvent = NULL; }
+            if (g_shotDoneEvent) { CloseHandle(g_shotDoneEvent); g_shotDoneEvent = NULL; }
+            if (g_csReady)
+            {
+                DeleteCriticalSection(&g_slotCs);
+                DeleteCriticalSection(&g_shotCs);
+                DeleteCriticalSection(&g_agentCs);
+                g_csReady = false;
+            }
+        }
     }
     return TRUE;
 }

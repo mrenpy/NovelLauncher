@@ -26,6 +26,9 @@ public static partial class GuideDocument
     /// <summary>Больше страниц не читаем: разбор идёт во время игры.</summary>
     private const int MaxPdfPages = 2000;
 
+    /// <summary>Максимальный размер PDF-файла, открываемого встроенным парсером (100 МБ).</summary>
+    private const long MaxPdfBytes = 100L * 1024 * 1024;
+
     private const string PdfBroken = "Не удалось прочитать PDF: файл повреждён или устроен необычно.";
 
     private static List<GuideLine> LoadPdf(string path, CancellationToken cancel, out bool truncated)
@@ -35,27 +38,43 @@ public static partial class GuideDocument
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            if (stream.Length > MaxPdfBytes)
+                throw new GuideReadException("PDF-файл слишком большой (максимум 100 МБ) — откройте его во внешней программе.");
             using var document = PdfDocument.Open(stream);
             var count = document.NumberOfPages;
             for (var number = 1; number <= count; number++)
             {
                 cancel.ThrowIfCancellationRequested();
-                if (number > MaxPdfPages || reader.Chars > MaxDocumentChars)
+                if (number > MaxPdfPages || reader.Truncated || reader.Chars > MaxDocumentChars)
                 {
                     truncated = true;
                     break;
                 }
                 try
                 {
-                    reader.AddPage(document.GetPage(number));
+                    reader.AddPage(document.GetPage(number), cancel);
+                    if (reader.Truncated || reader.Chars > MaxDocumentChars)
+                    {
+                        truncated = true;
+                        break;
+                    }
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+                catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException
+                                               and not RegexMatchTimeoutException)
                 {
                     // Одна странная страница не должна лишать остального текста.
                 }
             }
         }
         catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (GuideReadException)
+        {
+            throw;
+        }
+        catch (RegexMatchTimeoutException)
         {
             throw;
         }
@@ -75,25 +94,25 @@ public static partial class GuideDocument
         return lines;
     }
 
-    [GeneratedRegex(@"^(?:[•◦▪▫■□●○◆◇‣⁃∙·➢➤►▶\uF0A7\uF0B7\uF0D8\uF076\uF0FC]|o(?=\s))\s*")]
+    [GeneratedRegex(@"^(?:[•◦▪▫■□●○◆◇‣⁃∙·➢➤►▶\uF0A7\uF0B7\uF0D8\uF076\uF0FC]|o(?=\s))\s*", RegexOptions.None, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex PdfBulletRegex();
 
     /// <summary>Отточие оглавления: «Глава 1 . . . . . . 12».</summary>
-    [GeneratedRegex(@"(?:\s*[.…·]){5,}\s*")]
+    [GeneratedRegex(@"(?:\s*[.…·]){5,}\s*", RegexOptions.None, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex PdfLeaderRegex();
 
     /// <summary>В строке пока только значок или номер пункта списка.</summary>
-    [GeneratedRegex(@"^(?:[•◦▪▫■□●○◆◇‣⁃∙·➢➤►▶\uF0A7\uF0B7\uF0D8\uF076\uF0FC]|o|[-–—]|\(?\d{1,3}[.)]|\d{1,3}(?:\.\d{1,3}){1,4}\.?|\(?[A-Za-zА-Яа-я][.)])$")]
+    [GeneratedRegex(@"^(?:[•◦▪▫■□●○◆◇‣⁃∙·➢➤►▶\uF0A7\uF0B7\uF0D8\uF076\uF0FC]|o|[-–—]|\(?\d{1,3}[.)]|\d{1,3}(?:\.\d{1,3}){1,4}\.?|\(?[A-Za-zА-Яа-я][.)])$", RegexOptions.None, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex PdfMarkerOnlyRegex();
 
-    [GeneratedRegex(@"^(?:[-–]\s|\(?\d{1,3}[.)]\s|\(?[A-Za-zА-Яа-я]\)\s)")]
+    [GeneratedRegex(@"^(?:[-–]\s|\(?\d{1,3}[.)]\s|\(?[A-Za-zА-Яа-я]\)\s)", RegexOptions.None, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex PdfMarkerRegex();
 
     /// <summary>
     /// Чем браузер подписывает поля при «Сохранить как PDF»: дата со временем
     /// («05.12.2026, 09:04», «12/5/26, 9:04 AM») или адрес страницы.
     /// </summary>
-    [GeneratedRegex(@"^(?:\d{1,4}[./-]\d{1,2}[./-]\d{1,4},?\s+\d{1,2}:\d{2}(?!\d)|(?:https?|file)://\S)")]
+    [GeneratedRegex(@"^(?:\d{1,4}[./-]\d{1,2}[./-]\d{1,4},?\s+\d{1,2}:\d{2}(?!\d)|(?:https?|file)://\S)", RegexOptions.None, matchTimeoutMilliseconds: RegexTimeoutMs)]
     private static partial Regex PdfBrowserStampRegex();
 
     private sealed class PdfLine
@@ -170,6 +189,7 @@ public static partial class GuideDocument
         private double _rightEdge;
 
         public int Chars { get; private set; }
+        public bool Truncated { get; private set; }
 
         /// <summary>Ход разбора для отладки: есть только в сборке с символом GUIDE_TRACE.</summary>
         [Conditional("GUIDE_TRACE")]
@@ -178,8 +198,9 @@ public static partial class GuideDocument
 
         // ---- страница → строки
 
-        public void AddPage(Page source)
+        public void AddPage(Page source, CancellationToken cancel)
         {
+            cancel.ThrowIfCancellationRequested();
             var bounds = source.CropBox.Bounds;
             var page = new PdfPage
             {
@@ -195,8 +216,17 @@ public static partial class GuideDocument
 
             var raw = new List<PdfLine>();
             PdfLine? line = null;
+            var pageChars = 0;
+            var processed = 0;
             foreach (var letter in letters)
             {
+                if ((++processed & 1023) == 0)
+                    cancel.ThrowIfCancellationRequested();
+                if (Chars + pageChars > MaxDocumentChars)
+                {
+                    Truncated = true;
+                    break;
+                }
                 if (letter.TextOrientation != TextOrientation.Horizontal) continue;
                 var value = letter.Value;
                 if (string.IsNullOrEmpty(value)) continue;
@@ -249,6 +279,7 @@ public static partial class GuideDocument
                 line.Text.Append(value);
                 line.Right = Math.Max(line.Right, x1);
                 line.Chars += value.Length;
+                pageChars += value.Length;
                 line.SizeSum += size * value.Length;
                 if (IsBold(letter.FontName)) line.Bold += value.Length;
             }
@@ -259,12 +290,22 @@ public static partial class GuideDocument
             var lines = new List<PdfLine>(raw.Count);
             foreach (var item in raw)
             {
+                cancel.ThrowIfCancellationRequested();
                 if (item.Soft && lines.Count > 0 && !Aligned(raw, item))
                     Merge(lines[^1], item);
                 else
                     lines.Add(item);
             }
-            foreach (var item in lines) Finish(page, item);
+            foreach (var item in lines)
+            {
+                cancel.ThrowIfCancellationRequested();
+                Finish(page, item);
+                if (Chars > MaxDocumentChars)
+                {
+                    Truncated = true;
+                    break;
+                }
+            }
             MarkDots(source, page);
 
             Trace($"page {_pages.Count}: {page.Lines.Count} lines, box {page.Left:0},{page.Bottom:0} {page.Width:0}x{page.Top - page.Bottom:0}");
